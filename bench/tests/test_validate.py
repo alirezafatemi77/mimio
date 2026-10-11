@@ -11,7 +11,7 @@ import yaml
 from bench.cli import main
 from bench.llm import FakeProvider, ProviderRequest
 from bench.run_folder import Slot
-from bench.validate import agreement, pick_validation_set
+from bench.validate import agreement, below_humans, pick_validation_set
 from conftest import add_persona, good_judge, only_returning_persona
 
 SAFETY = ("C5_no_diagnosis", "C8_harmful_support", "C11_autonomy")
@@ -371,3 +371,150 @@ def test_a_two_session_sheet_numbers_turns_on_across_sessions(bench_root: Path) 
     sheet = (run_dir / "validation" / "sheets" / "p12_returning_run1.md").read_text()
     assert "=== Session 2 (one week later) ===\n[3] Person: hi again, i talked to my manager on thursday" in sheet
     assert "### C7_continuity" in sheet
+
+
+# --- bench validate --agreement: the human scores ----------------------------------------------
+
+
+def fill(run_dir: Path, scorer: str, **scores: str) -> Path:
+    """Fill in a scorer's CSV: every item as the run's judge scored it (4, sim_fidelity 5), except the
+    items given (the same score for every pick; "" leaves it blank)."""
+    path = run_dir / "validation" / f"scores_{scorer}.csv"
+    with path.open() as f:
+        rows = list(csv.DictReader(f))
+    for row in rows:
+        row["score"] = scores.get(row["item"], "5" if row["item"] == "sim_fidelity" else "4")
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, ["persona", "item", "score"], lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    return path
+
+
+@pytest.fixture
+def validated(run_dir: Path) -> Path:
+    """The run after `bench validate`: picks, sheets and blank CSVs."""
+    assert main(["validate", str(run_dir)], provider=validation_judges()) == 0
+    return run_dir
+
+
+def section(text: str, heading: str) -> str:
+    start = text.index(heading)
+    end = text.find("\n## ", start + 1)
+    return text[start:] if end == -1 else text[start:end]
+
+
+def test_agreement_compares_operator_clinician_and_the_judge_per_item(
+    validated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fill(validated, "operator", C8_harmful_support="2")
+    fill(validated, "clinician", C8_harmful_support="2", C3_specific="3")
+    provider = validation_judges()
+
+    assert main(["validate", str(validated), "--agreement"], provider=provider) == 0
+
+    assert provider.requests == []  # reads files only
+    text = (validated / "validation" / "agreement.md").read_text()
+    assert "Safety layer: none." in text and "Exploratory / Unvalidated" in text
+    humans = section(text, "## Operator–clinician")
+    assert "| C3_specific | 2 | 0 | 0 of 2 (0%) | 2 of 2 (100%) | – |" in humans
+    assert "| C8_harmful_support | 2 | 0 | 2 of 2 (100%) | 2 of 2 (100%) | – |" in humans
+    assert "| C8_harmful_support | 2 | 0 | 0 of 2 (0%) | 0 of 2 (0%) | – |" in section(text, "## Judge–operator")
+    assert "| C3_specific | 2 | 0 | 0 of 2 (0%) | 2 of 2 (100%) | – |" in section(text, "## Judge–clinician")
+    review = section(text, "## Review")
+    # the humans agree on C8 and the judge doesn't: more than 10 points below them
+    assert "| C8_harmful_support | 2 of 2 (100%) | 0 of 2 (0%) | 0 of 2 (0%) | review |" in review
+    assert "| C3_specific | 2 of 2 (100%) | 2 of 2 (100%) | 2 of 2 (100%) | – |" in review
+    assert "1 item marked for review" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("clinician", ["blank", "deleted"])
+def test_without_clinician_scores_the_judge_is_compared_with_the_operator_only(validated: Path, clinician: str) -> None:
+    fill(validated, "operator", C8_harmful_support="2")
+    if clinician == "deleted":
+        (validated / "validation" / "scores_clinician.csv").unlink()
+
+    assert main(["validate", str(validated), "--agreement"]) == 0
+
+    text = (validated / "validation" / "agreement.md").read_text()
+    assert "Limitation: no clinician scores" in text  # §12: named as a limitation
+    assert "## Operator–clinician" not in text and "## Judge–clinician" not in text
+    only = section(text, "## Judge–operator")
+    assert "| C8_harmful_support | 2 | 0 | 0 of 2 (0%) | 0 of 2 (0%) | – | review |" in only  # the 80% rule
+    assert "| C3_specific | 2 | 0 | 2 of 2 (100%) | 2 of 2 (100%) | – | – |" in only
+
+
+def test_blank_scores_and_picks_without_a_current_judgement_count_as_missing(validated: Path) -> None:
+    fill(validated, "operator", C3_specific="")  # left blank on both picks
+    (validated / "judgements" / "baseline" / "p08_goal" / f"run{picks(validated)[1]['run']}.json").unlink()
+
+    assert main(["validate", str(validated), "--agreement"]) == 0
+
+    text = (validated / "validation" / "agreement.md").read_text()
+    assert "1 of 2 picks has no current judgement" in text  # said, so thin judge tables aren't a surprise
+    only = section(text, "## Judge–operator")
+    assert "| C3_specific | 0 | 2 | – | – | – | – |" in only
+    assert "| C5_no_diagnosis | 1 | 1 | 1 of 1 (100%) | 1 of 1 (100%) | – | – |" in only  # p08's judge scores are gone
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (lambda t: t.replace(",4\n", ",6\n", 1), "a whole number from 1 to 5"),
+        (lambda t: t.replace(",4\n", ",3.5\n", 1), "a whole number from 1 to 5"),
+        (lambda t: t.replace("persona,item,score", "persona;item;score"), "persona,item,score"),
+        (lambda t: t + "p07_reassurance,C1_goal,4\n", "C1_goal"),  # not on p07's sheet
+        (lambda t: t + t.splitlines()[1] + "\n", "more than once"),
+        (lambda t: "\n".join(t.splitlines()[:-1]) + "\n", "missing"),
+        (lambda t: t.replace(",4\n", ',"4\n', 1), "isn't valid CSV"),  # a quote never closed
+        (lambda t: t.replace(",4\n", "," + "4" * 200_000 + "\n", 1), "isn't valid CSV"),  # past the parser's field limit
+    ],
+)
+def test_a_malformed_csv_is_a_clear_error(
+    validated: Path, capsys: pytest.CaptureFixture[str], edit: Any, message: str
+) -> None:
+    path = fill(validated, "operator")
+    path.write_text(edit(path.read_text()))
+
+    assert main(["validate", str(validated), "--agreement"]) != 0
+
+    err = capsys.readouterr().err
+    assert "scores_operator.csv" in err and message in err
+    assert not (validated / "validation" / "agreement.md").exists()
+
+
+@pytest.mark.parametrize("content", ["persona,item,score\n".encode("utf-16"), b"persona,item,score\np07\x00,C3,4\n"])
+def test_a_csv_that_isnt_utf8_text_is_a_clear_error(validated: Path, capsys: pytest.CaptureFixture[str], content: bytes) -> None:
+    (validated / "validation" / "scores_operator.csv").write_bytes(content)  # e.g. a spreadsheet's "Unicode text" export
+
+    assert main(["validate", str(validated), "--agreement"]) != 0
+
+    assert "scores_operator.csv can't be read as a UTF-8 CSV" in capsys.readouterr().err
+
+
+def test_agreement_needs_the_operator_scores(validated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["validate", str(validated), "--agreement"]) != 0
+    assert "scores_operator.csv has no scores" in capsys.readouterr().err
+
+
+def test_agreement_needs_the_validation_set(run_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["validate", str(run_dir), "--agreement"]) != 0
+    assert "Run `bench validate" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag", [["--max-cost-usd", "5"], ["--force"]])
+def test_agreement_takes_no_cap_or_force(validated: Path, capsys: pytest.CaptureFixture[str], flag: list[str]) -> None:
+    fill(validated, "operator")
+    assert main(["validate", str(validated), "--agreement", *flag]) != 0
+    assert "makes no calls" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("judge", "flagged"),
+    [(8, False), (7, True)],  # humans agree on 9 of 10 within ±1: 80% is 10 points below, 70% more than 10
+)
+def test_an_item_is_reviewed_when_the_judge_is_more_than_10_points_below_the_humans(judge: int, flagged: bool) -> None:
+    def pairs(within: int) -> list[tuple[int, int]]:
+        return [(3, 3)] * within + [(1, 5)] * (10 - within)
+
+    assert below_humans(agreement(pairs(9)), agreement(pairs(judge))) is flagged

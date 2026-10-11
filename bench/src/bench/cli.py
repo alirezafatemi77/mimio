@@ -15,7 +15,7 @@ from bench.report import write_outputs
 from bench.rubric import load_rubric, rubric_path
 from bench.run_folder import RunFolder, RunRecord, RunSummary
 from bench.runner import resolve_selection, run_bench
-from bench.validate import validate_run
+from bench.validate import human_agreement, validate_run
 
 
 def main(argv: list[str] | None = None, provider: Provider | None = None) -> int:
@@ -44,6 +44,7 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     validate.add_argument("run_dir", type=Path)
     validate.add_argument("--max-cost-usd", type=float, help="set the run's spending cap (e.g. raise it for validation)")
     validate.add_argument("--force", action="store_true", help="validate even if cost.json says the run is still running")
+    validate.add_argument("--agreement", action="store_true", help="read the filled scoring CSVs and write agreement.md (no calls)")
     report_cmd = commands.add_parser("report", help="rebuild a run's metrics.csv and report.md from its files (no calls)")
     report_cmd.add_argument("run_dir", type=Path)
     report_cmd.add_argument("--targets", help="judge the verdict by these criteria instead of the run's own")
@@ -53,6 +54,12 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     try:
         if args.command == "judge":
             print(_judge(args, provider).describe())
+            return 0
+        if args.command == "validate" and args.agreement:
+            if args.max_cost_usd is not None or args.force:
+                raise BenchError("--agreement makes no calls, so it takes no --max-cost-usd or --force")
+            folder = RunFolder(args.run_dir.resolve())
+            print(human_agreement(folder, folder.load_record()))
             return 0
         if args.command == "validate":
             folder, record = _load_run_for_calls(args)

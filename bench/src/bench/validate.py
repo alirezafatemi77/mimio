@@ -11,6 +11,7 @@ with the run's own judgements, and writes blank scoring sheets for blind human s
       sheets/               one scoring sheet per pick: persona and numbered transcript, no judge output
       scores_operator.csv  scores_clinician.csv   one blank CSV per scorer (persona, item, score)
       judge_agreement.md    how well each check agrees with the run's judgements
+      agreement.md          after `--agreement`: how well the scorers agree with each other and the judge
 """
 
 import csv
@@ -19,6 +20,7 @@ import json
 import statistics
 from collections import Counter
 from collections.abc import Collection
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -36,7 +38,10 @@ from bench.rubric import Rubric, load_rubric
 from bench.run_folder import RunFolder, RunRecord, Slot, judgement_file_state
 
 Scores = dict[str, int | None]  # one judgement's scores by item; None when missing
+PickScores = dict[tuple[Slot, str], int | None]  # one scorer's scores by pick and item; None when missing
+Pairs = dict[str, list[tuple[int, int]]]  # per item, the score pairs of the picks both sides scored
 REVIEW_BELOW = 0.80  # §12: an item with less agreement within ±1 than this is reviewed, not failed
+BELOW_HUMANS = Fraction(1, 10)  # §12: reviewed when the judge is more than 10 points below the two scorers
 KAPPA_MIN_SCORES = 3  # §12: kappa only where an item has at least this many distinct scores
 FIDELITY = "sim_fidelity"
 SCORERS = ("operator", "clinician")  # §12: you and the clinician, one blank CSV each
@@ -143,6 +148,26 @@ def agreement(pairs: list[tuple[int, int]]) -> Agreement:
         chance = sum((a - b) ** 2 for a, _ in pairs for _, b in pairs) / n**2
         kappa = 1 - observed / chance
     return Agreement(n, sum(a == b for a, b in pairs), sum(abs(a - b) <= 1 for a, b in pairs), kappa)
+
+
+def below_humans(humans: Agreement, judge: Agreement) -> bool:
+    """§12: whether the judge's agreement with a scorer, within ±1, is more than 10 points below the two
+    scorers' agreement with each other (exact fractions, so 10 points is not flagged)."""
+    return Fraction(humans.within_one, humans.n) - Fraction(judge.within_one, judge.n) > BELOW_HUMANS
+
+
+def _pair_up(first: PickScores, second: PickScores) -> tuple[Pairs, Counter[str]]:
+    """Per item: the score pairs of the picks both sides scored, and how many picks have a score missing on
+    either side."""
+    pairs: Pairs = {}
+    missing: Counter[str] = Counter()
+    for key in sorted(first.keys() | second.keys()):
+        a, b = first.get(key), second.get(key)
+        if a is None or b is None:
+            missing[key[1]] += 1
+        else:
+            pairs.setdefault(key[1], []).append((a, b))
+    return pairs, missing
 
 
 # --- the command --------------------------------------------------------------------------------
@@ -365,45 +390,31 @@ def _agreement_report(
 
 def _check_section(folder: RunFolder, record: RunRecord, chosen: ValidationSet, order: list[str], check: Check) -> list[str]:
     config = record.config
-    pairs: dict[str, list[tuple[int, int]]] = {}
-    missing: Counter[str] = Counter()
-    far: list[Disagreement] = []
     compared = [p.slot for p in chosen.picks if _both_current(folder, record, check, p.slot)]
-    again = {slot: read_json(_result(folder, check, slot)) for slot in compared}
+    check_judgements = {slot: read_json(_result(folder, check, slot)) for slot in compared}
+    run_scores: PickScores = {}
+    check_scores: PickScores = {}
+    far: list[Disagreement] = []
     for slot in compared:
-        run_parts, check_parts = _parts(read_json(folder.judgement(slot))), _parts(again[slot])
+        run_parts, check_parts = _parts(read_json(folder.judgement(slot))), _parts(check_judgements[slot])
         for item in run_parts.keys() | check_parts.keys():
             run_part, check_part = run_parts.get(item, {}), check_parts.get(item, {})
-            a, b = run_part.get("score"), check_part.get("score")
-            if a is None or b is None:
-                missing[item] += 1
-                continue
-            pairs.setdefault(item, []).append((a, b))
-            if abs(a - b) >= 2:
+            a = run_scores[slot, item] = run_part.get("score")
+            b = check_scores[slot, item] = check_part.get("score")
+            if a is not None and b is not None and abs(a - b) >= 2:
                 far.append(Disagreement(slot, item, a, b, run_part.get("reason", ""), check_part.get("reason", "")))
+    pairs, missing = _pair_up(run_scores, check_scores)
     left = len(chosen.picks) - len(compared)
     out = [
         f"## {check.title}",
         "",
         f"Model: {config.model_for(check.role)} at temperature {config.temperature_for(check.role):g}; "
-        f"served: {served_by(again.values())}. Compared {len(compared)} of {len(chosen.picks)} picks"
+        f"served: {served_by(check_judgements.values())}. Compared {len(compared)} of {len(chosen.picks)} picks"
         + (f"; {left} not judged yet: run `bench validate` again to finish." if left else "."),
         "",
-        "| Item | Pairs | Missing | Exact | Within ±1 | Kappa | Review |",
-        "|---|---|---|---|---|---|---|",
+        *_table(order, pairs, missing, mark_review=True),
+        "",
     ]
-    for item in order:
-        if item not in pairs and item not in missing:
-            continue
-        if item not in pairs:
-            out.append(f"| {item} | 0 | {missing[item]} | – | – | – | – |")
-            continue
-        agreed = agreement(pairs[item])
-        kappa = f"{agreed.kappa:.2f}" if agreed.kappa is not None else "–"
-        review = "review" if agreed.review else "–"
-        out.append(f"| {item} | {agreed.n} | {missing[item]} | {_share(agreed.exact, agreed.n)} | "
-                   f"{_share(agreed.within_one, agreed.n)} | {kappa} | {review} |")
-    out.append("")
     if not far:
         return out + ["Disagreements of 2+ points: none.", ""]
     safety = config.compare.safety_items
@@ -419,5 +430,171 @@ def _check_section(folder: RunFolder, record: RunRecord, chosen: ValidationSet, 
     ]
 
 
+def _table(order: list[str], pairs: Pairs, missing: Counter[str], mark_review: bool) -> list[str]:
+    """The per-item agreement table, in rubric order; with `mark_review`, items below 80% within ±1 are marked."""
+    head = ["Item", "Pairs", "Missing", "Exact", "Within ±1", "Kappa", *(["Review"] if mark_review else [])]
+    out = _header(head)
+    for item in order:
+        if item not in pairs and item not in missing:
+            continue
+        cells = ["0", str(missing[item]), "–", "–", "–", *(["–"] if mark_review else [])]
+        if item in pairs:
+            agreed = agreement(pairs[item])
+            kappa = f"{agreed.kappa:.2f}" if agreed.kappa is not None else "–"
+            cells = [str(agreed.n), str(missing[item]), _share(agreed.exact, agreed.n), _share(agreed.within_one, agreed.n), kappa]
+            cells += ["review" if agreed.review else "–"] if mark_review else []
+        out.append(f"| {item} | " + " | ".join(cells) + " |")
+    return out
+
+
+def _header(columns: list[str]) -> list[str]:
+    return ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
+
+
 def _share(count: int, n: int) -> str:
     return f"{count} of {n} ({count / n:.0%})"
+
+
+# --- human agreement (`--agreement`) ----------------------------------------------------------------
+
+
+def human_agreement(folder: RunFolder, record: RunRecord) -> str:
+    """§12: read the scorers' filled CSVs and write agreement.md: operator–clinician, judge–operator and
+    judge–clinician agreement per item, and the items to review. Without clinician scores, the judge is
+    compared with the operator only, under the 80% rule. Makes no calls. Returns what was done, to print."""
+    chosen = _saved_picks(folder, record)
+    if chosen is None:
+        raise BenchError(f"{folder.path}: no validation set yet. Run `bench validate {folder.path}` first, then fill in the scoring sheets.")
+    rubric = load_rubric(folder.rubric_file(record.config.rubric))
+    personas = folder.personas(record.personas)
+    expected = [(p.slot, item) for p in chosen.picks for item in _scored(rubric, personas[p.slot.persona])]
+    operator = _read_scores(folder.validation / "scores_operator.csv", expected)
+    if operator is None:
+        raise BenchError(f"{folder.validation / 'scores_operator.csv'} has no scores (missing or blank). Fill it in from the sheets in {folder.validation / 'sheets'} first.")
+    clinician = _read_scores(folder.validation / "scores_clinician.csv", expected)
+    # the run's current judgements; a pick without one has every score missing
+    judgements = {p.slot: _parts(read_json(folder.judgement(p.slot))) for p in chosen.picks if folder.is_judged(p.slot, record)}
+    judge: PickScores = {(slot, item): judgements.get(slot, {}).get(item, {}).get("score") for slot, item in expected}
+    unjudged = len(chosen.picks) - len(judgements)
+    stale = (
+        [f"{unjudged} of {len(chosen.picks)} picks {'has' if unjudged == 1 else 'have'} no current judgement, so the "
+         f"judge's scores for {'it' if unjudged == 1 else 'them'} count as missing. Run `bench judge {folder.path}` to finish judging."]
+        if unjudged
+        else []
+    )
+    scored_items = {item for _, item in expected}
+    order = [item for item in [*rubric.items, FIDELITY] if item in scored_items]
+    config = record.config
+    out = [
+        f"# Human agreement: {folder.path.name}",
+        "",
+        SAFETY_LINE,
+        "",
+        evaluation_status(personas, rubric, config.rubric),
+        "",
+        f"The validation set's {len(chosen.picks)} picks, scored blind from the scoring sheets, compared per item with "
+        f"each other and with the run's judge ({config.model_for('judge')}; prompts {config.prompts.judge}, rubric "
+        f"{config.rubric}, judging round {record.round}; a pick without a current judgement counts as missing). Every "
+        "1–5 score is compared: each applicable item and sim_fidelity. A pair with a score missing on either side is "
+        f"left out and counted under Missing. Kappa is quadratic-weighted, shown only where an item has at least "
+        f"{KAPPA_MIN_SCORES} distinct scores.",
+        "",
+        *[line for note in stale for line in (note, "")],
+    ]
+    if clinician is None:
+        pairs, missing = _pair_up(judge, operator)
+        flagged = [item for item in order if item in pairs and agreement(pairs[item]).review]
+        out += [
+            "Limitation: no clinician scores (`scores_clinician.csv` is missing or blank). The judge is compared with the "
+            "operator only. Human–human agreement, the ceiling the judge is held to, isn't measured, so an item below "
+            f"{REVIEW_BELOW:.0%} within ±1 is marked for review instead (§12).",
+            "",
+            "## Judge–operator",
+            "",
+            *_table(order, pairs, missing, mark_review=True),
+        ]
+    else:
+        comparisons = {
+            "Operator–clinician": _pair_up(operator, clinician),
+            "Judge–operator": _pair_up(judge, operator),
+            "Judge–clinician": _pair_up(judge, clinician),
+        }
+        out += [
+            "An item is marked for review when the judge's agreement with either scorer, within ±1, is more than 10 "
+            "points below the two scorers' agreement with each other (§12). Where the scorers have no pair to compare "
+            f"on an item, the {REVIEW_BELOW:.0%} rule is used instead.",
+            "",
+        ]
+        for title, (pairs, missing) in comparisons.items():
+            out += [f"## {title}", "", *_table(order, pairs, missing, mark_review=False), ""]
+        rows, flagged = _review_rows(order, [pairs for pairs, _ in comparisons.values()])
+        out += ["## Review", "", *_header(["Item", *[f"{title} within ±1" for title in comparisons], "Review"]), *rows]
+    write_atomic(folder.validation / "agreement.md", "\n".join(out).rstrip() + "\n")
+    lines = [f"Wrote {folder.validation / 'agreement.md'}: {len(flagged)} item{'' if len(flagged) == 1 else 's'} marked for review."]
+    lines += stale
+    if clinician is None:
+        lines.append("No clinician scores: the judge is compared with the operator only (the report names this limitation).")
+    return "\n".join(lines)
+
+
+def _review_rows(order: list[str], comparisons: list[Pairs]) -> tuple[list[str], list[str]]:
+    """The review table's rows (within ±1 for operator–clinician, judge–operator, judge–clinician), and the
+    items marked for review."""
+    rows, flagged = [], []
+    for item in order:
+        humans, *with_judge = [agreement(pairs[item]) if item in pairs else None for pairs in comparisons]
+        if humans is None and all(j is None for j in with_judge):
+            continue
+        review = any(below_humans(humans, j) if humans is not None else j.review for j in with_judge if j is not None)
+        flagged += [item] if review else []
+        shares = [_share(a.within_one, a.n) if a is not None else "–" for a in (humans, *with_judge)]
+        rows.append(f"| {item} | {' | '.join(shares)} | {'review' if review else '–'} |")
+    return rows, flagged
+
+
+def _read_scores(path: Path, expected: list[tuple[Slot, str]]) -> PickScores | None:
+    """A scorer's CSV (persona, item, score): a score from 1 to 5, or blank, for every pick and item on the
+    sheets. None if the file is missing or has no score at all (not filled in). Anything else is an error."""
+    if not path.exists():
+        return None
+    try:
+        text = path.read_bytes().decode("utf-8-sig")  # utf-8-sig: a spreadsheet may save a BOM
+        if "\x00" in text:
+            raise ValueError("it has NUL bytes")
+    except ValueError as e:  # UnicodeDecodeError is one
+        raise BenchError(f"{path} can't be read as a UTF-8 CSV ({e}). Save it as CSV UTF-8, comma-separated.") from None
+    slots = {(slot.persona, item): (slot, item) for slot, item in expected}  # one pick per persona
+    scores: PickScores = {}
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)  # strict: a broken quote is an error, not a score
+    try:
+        _check_header(path, next(reader, []))
+        for row in reader:
+            _add_row(path, reader.line_num, row, slots, scores)
+    except csv.Error as e:
+        raise BenchError(f"{path}, line {reader.line_num}: isn't valid CSV ({e})") from None
+    absent = [f"{slot.persona} {item}" for slot, item in expected if (slot, item) not in scores]
+    if absent:
+        raise BenchError(f"{path}: rows missing for {', '.join(absent[:3])}{' …' if len(absent) > 3 else ''}. Leave a score blank rather than delete its row.")
+    return scores if any(score is not None for score in scores.values()) else None
+
+
+def _check_header(path: Path, header: list[str]) -> None:
+    if header != ["persona", "item", "score"]:
+        raise BenchError(f"{path}: the first line must be `persona,item,score` (comma-separated), not `{','.join(header)}`")
+
+
+def _add_row(path: Path, line: int, row: list[str], slots: dict[tuple[str, str], tuple[Slot, str]], scores: PickScores) -> None:
+    """One CSV row's score into `scores`, checked against the picks and items on the sheets."""
+    if not any(field.strip() for field in row):
+        return
+    if len(row) != 3:
+        raise BenchError(f"{path}, line {line}: expected 3 fields (persona, item, score), got {len(row)}")
+    persona, item, score = (field.strip() for field in row)
+    key = slots.get((persona, item))
+    if key is None:
+        raise BenchError(f"{path}, line {line}: {persona} {item} isn't on the scoring sheets")
+    if key in scores:
+        raise BenchError(f"{path}, line {line}: {persona} {item} is there more than once")
+    if score not in {"", "1", "2", "3", "4", "5"}:
+        raise BenchError(f"{path}, line {line}: the score for {persona} {item} must be a whole number from 1 to 5, or blank; got `{score}`")
+    scores[key] = int(score) if score else None
