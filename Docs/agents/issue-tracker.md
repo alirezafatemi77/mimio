@@ -18,6 +18,7 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 
 - Tickets are sub-issues of their spec issue, with native "blocked by" links (`gh issue create --parent <spec> --blocked-by <n>,<n>`). Keep these links; don't replace them with text only.
 - A ticket gets `ready-for-agent` **only once every blocker is closed**. Blocked tickets carry no triage label.
+- Before starting a ticket, confirm every blocker is closed: `gh api repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by --jq '.[] | [.number, .state]'`.
 - Whoever closes a ticket checks the tickets it was blocking and adds `ready-for-agent` to each one whose blockers are now all closed.
 
 ## Pull requests as a triage surface

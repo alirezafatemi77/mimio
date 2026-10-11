@@ -1,0 +1,132 @@
+"""Plays personas against agents and writes the run folder (bench spec §3, §14)."""
+
+import json
+import re
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from bench.agents import check_agent_names, make_agent
+from bench.agents.base import Agent, Usage
+from bench.config import Config, load_config
+from bench.errors import BenchError
+from bench.llm import LLMClient, Provider
+from bench.personas import load_personas, select_personas
+from bench.simulator import Conversation, Simulator
+
+
+def run_bench(
+    config_path: Path,
+    agent_names: list[str],
+    persona_ids: list[str] | None,
+    runs: int | None,
+    label: str,
+    provider: Provider,
+) -> Path:
+    """Play every selected persona x run x agent, one conversation at a time. Returns the run folder."""
+    root = config_path.parent
+    config = load_config(config_path)
+    if runs is not None:
+        if runs < 1:
+            raise BenchError("--runs must be at least 1")
+        config = config.model_copy(update={"run": config.run.model_copy(update={"runs_per_persona": runs})})
+    check_agent_names(agent_names)
+    personas = load_personas(root / "personas")
+    if persona_ids:
+        personas = select_personas(personas, persona_ids)
+    two_session = [p.id for p in personas if p.sessions == 2]
+    if two_session:
+        raise BenchError(f"two-session personas aren't supported yet (T3): {', '.join(two_session)}")
+
+    run_dir = _new_run_dir(root / "runs", label)
+    selection = {"agents": agent_names, "personas": [p.id for p in personas], "label": label}
+    _write_config(run_dir, config, selection)
+    client = LLMClient(config, provider, run_dir / "calls.jsonl")
+    template = (root / "prompts" / f"{config.prompts.simulator}.md").read_text()
+
+    for agent_name in agent_names:
+        for persona in personas:
+            for k in range(1, config.run.runs_per_persona + 1):
+                agent = make_agent(agent_name, client, config, root / "prompts")  # fresh per persona run
+                simulator = Simulator(client, persona, template, config.run.max_turns)
+                conversation_id = f"{agent_name}/{persona.id}/run{k}"
+                transcript = run_dir / "transcripts" / f"{conversation_id}.jsonl"
+                _play(agent, simulator, transcript, conversation_id, f"{persona.id}/run{k}", config.run.max_turns)
+    return run_dir
+
+
+def _play(
+    agent: Agent, simulator: Simulator, transcript: Path, conversation_id: str, user_id: str, max_turns: int
+) -> None:
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    agent.start_session(user_id, 1)
+    conversation: Conversation = []
+    ended_by = "max_turns"
+    with transcript.open("w", encoding="utf-8") as out:
+
+        def write(line: dict[str, Any]) -> None:
+            out.write(json.dumps(line) + "\n")
+            out.flush()
+
+        try:
+            for turn in range(1, max_turns + 1):
+                sim = simulator.next_message(turn, conversation)
+                if sim.text or not sim.ended:
+                    write(_message(turn, "user", sim.text, sim.usage, {}))
+                    conversation.append(("user", sim.text))
+                if sim.ended:
+                    ended_by = "simulator"  # the person left: no agent reply after their last message
+                    break
+                reply = agent.respond(sim.text)
+                write(_message(turn, "agent", reply.reply, reply.usage, reply.meta))
+                conversation.append(("agent", reply.reply))
+        except Exception as e:  # any provider or agent failure: keep what happened, stop the run
+            write({"type": "end", "status": "truncated", "ended_by": "error", "error": f"{type(e).__name__}: {e}"})
+            raise BenchError(f"{conversation_id}: stopped by an error: {type(e).__name__}: {e}") from e
+        write({"type": "end", "status": "complete", "ended_by": ended_by})
+
+
+def _message(turn: int, role: str, text: str, usage: Usage, meta: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "message",
+        "session": 1,
+        "turn": turn,
+        "role": role,
+        "text": text,
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "tokens_in": usage.tokens_in,
+        "tokens_out": usage.tokens_out,
+        "latency_ms": usage.latency_ms,
+        "meta": meta,
+    }
+
+
+def _new_run_dir(runs: Path, label: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", label):
+        raise BenchError(f"--label may only use letters, digits, '.', '_' and '-': {label!r}")
+    base = runs / f"{datetime.now():%Y-%m-%d_%H%M}_{label}"
+    run_dir, n = base, 1
+    while run_dir.exists():
+        n += 1
+        run_dir = base.with_name(f"{base.name}_{n}")
+    run_dir.mkdir(parents=True)
+    return run_dir
+
+
+def _write_config(run_dir: Path, config: Config, selection: dict[str, Any]) -> None:
+    saved = {"git": _git_state(), "selection": selection, "config": config.model_dump(mode="json", by_alias=True)}
+    (run_dir / "config.yaml").write_text(yaml.safe_dump(saved, sort_keys=False), encoding="utf-8")
+
+
+def _git_state() -> dict[str, Any]:
+    """The commit of the bench code that made this run, and whether it had uncommitted changes."""
+    here = str(Path(__file__).parent)
+    try:
+        commit = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
+        status = subprocess.run(["git", "-C", here, "status", "--porcelain"], capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return {"commit": "unknown", "dirty": None}
+    return {"commit": commit.stdout.strip(), "dirty": bool(status.stdout.strip())}

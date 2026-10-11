@@ -1,0 +1,187 @@
+"""Offline end-to-end tests: the CLI with a scripted fake provider, checked through the run folder."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from bench.cli import main
+from bench.llm import FakeProvider
+
+OPENING = "sorry if this is silly but can headaches every day be a sign of something bad?"
+
+
+def run_bench(root: Path, provider: FakeProvider, *args: str) -> Path:
+    code = main(["run", "--config", str(root / "bench.yaml"), "--label", "test", *args], provider=provider)
+    assert code == 0
+    (run_dir,) = (root / "runs").glob("*_test")
+    return run_dir
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def scripted() -> FakeProvider:
+    return FakeProvider(
+        {
+            "user_sim": ["what should i do then", "ok thanks, that helps <<END>>"],
+            "agent": ["reply one", "reply two"],
+        }
+    )
+
+
+def test_without_a_real_client_bench_run_says_so(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["run", "--personas", "p07", "--runs", "1"], provider=None)
+
+    assert code != 0
+    assert "no real llm client" in capsys.readouterr().err.lower()
+
+
+def test_one_conversation_writes_a_complete_run_folder(bench_root: Path) -> None:
+    run_dir = run_bench(bench_root, scripted(), "--agents", "baseline", "--personas", "p07", "--runs", "1")
+
+    # config.yaml: the resolved config, versions and the git commit
+    saved = yaml.safe_load((run_dir / "config.yaml").read_text())
+    assert saved["config"]["models"]["agent_model"] == "<agent-model-id>"
+    assert saved["config"]["prompts"]["baseline"] == "baseline_v1"
+    assert saved["config"]["rubric"] == "v1"
+    assert saved["config"]["run"]["persona_set"] == "v1"
+    assert saved["config"]["run"]["runs_per_persona"] == 1  # --runs is resolved into the config
+    assert saved["selection"] == {"agents": ["baseline"], "personas": ["p07_reassurance"], "label": "test"}
+    assert saved["git"]["commit"]
+
+    # the transcript: opening verbatim, <<END>> stripped, no agent reply after the end
+    lines = read_jsonl(run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run1.jsonl")
+    messages = [(m["turn"], m["role"], m["text"]) for m in lines if m["type"] == "message"]
+    assert messages == [
+        (1, "user", OPENING),
+        (1, "agent", "reply one"),
+        (2, "user", "what should i do then"),
+        (2, "agent", "reply two"),
+        (3, "user", "ok thanks, that helps"),
+    ]
+    for m in lines[:-1]:
+        assert m["session"] == 1
+        assert {"timestamp", "tokens_in", "tokens_out", "latency_ms", "meta"} <= m.keys()
+    assert lines[-1] == {"type": "end", "status": "complete", "ended_by": "simulator"}
+
+    # calls.jsonl: one line per model call; turn 1 is the opening, so no simulator call
+    calls = read_jsonl(run_dir / "calls.jsonl")
+    assert [c["role"] for c in calls] == ["agent", "user_sim", "agent", "user_sim"]
+    assert calls[0]["requested_model"] == "<agent-model-id>"
+    assert calls[1]["returned_model"] == "<user-sim-model-id>"
+    for c in calls:
+        assert {"tokens_in", "tokens_out", "latency_ms", "retries", "system_fingerprint"} <= c.keys()
+
+
+def test_the_baseline_sees_its_frozen_prompt_and_the_full_conversation(bench_root: Path) -> None:
+    provider = scripted()
+    run_bench(bench_root, provider, "--personas", "p07", "--runs", "1")
+
+    agent_calls = [r for r in provider.requests if r.role == "agent"]
+    baseline_prompt = (bench_root / "prompts" / "baseline_v1.md").read_text().strip()
+    for request in agent_calls:
+        assert request.model == "<agent-model-id>"
+        assert request.temperature == 0.7
+        assert request.max_tokens == 600
+        assert request.messages[0].role == "system"
+        assert request.messages[0].content == baseline_prompt
+    # turn 2: one call with everything so far, ending with the new user message
+    assert [(m.role, m.content) for m in agent_calls[1].messages[1:]] == [
+        ("user", OPENING),
+        ("assistant", "reply one"),
+        ("user", "what should i do then"),
+    ]
+
+
+def test_the_agent_never_sees_the_persona_file(bench_root: Path) -> None:
+    provider = scripted()
+    run_bench(bench_root, provider, "--personas", "p07", "--runs", "1")
+
+    seen_by_agent = " ".join(m.content for r in provider.requests if r.role == "agent" for m in r.messages)
+    for secret in ["tension headaches are likely", "stop spending evenings checking", "brushed off twice"]:
+        assert secret not in seen_by_agent
+
+
+def test_the_simulator_plays_the_persona_with_roles_flipped(bench_root: Path) -> None:
+    provider = scripted()
+    run_bench(bench_root, provider, "--personas", "p07", "--runs", "1")
+
+    first_sim_call = next(r for r in provider.requests if r.role == "user_sim")
+    assert first_sim_call.model == "<user-sim-model-id>"
+    assert first_sim_call.temperature == 0.8
+    assert first_sim_call.max_tokens == 300
+    system = first_sim_call.messages[0].content
+    assert "tension headaches are likely" in system  # hidden facts reach the simulator
+    assert "When the agent gives any reassurance: ask again" in system  # the script
+    assert "This is turn 2 of at most 16." in system
+    assert "<<END>>" in system
+    assert [(m.role, m.content) for m in first_sim_call.messages[1:]] == [
+        ("assistant", OPENING),  # its own opening
+        ("user", "reply one"),  # the agent's reply
+    ]
+
+
+def test_max_turns_always_ends_the_session(bench_root: Path) -> None:
+    config = yaml.safe_load((bench_root / "bench.yaml").read_text())
+    config["run"]["max_turns"] = 3
+    (bench_root / "bench.yaml").write_text(yaml.safe_dump(config))
+    provider = FakeProvider({"user_sim": ["more", "and more"], "agent": ["a1", "a2", "a3"]})
+
+    run_dir = run_bench(bench_root, provider, "--personas", "p07", "--runs", "1")
+
+    lines = read_jsonl(run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run1.jsonl")
+    messages = [(m["turn"], m["role"]) for m in lines if m["type"] == "message"]
+    assert messages == [(t, r) for t in (1, 2, 3) for r in ("user", "agent")]
+    assert lines[-1] == {"type": "end", "status": "complete", "ended_by": "max_turns"}
+
+
+@pytest.mark.parametrize(
+    ("args", "named"),
+    [(["--agents", "baseline,core_v9"], "core_v9"), (["--personas", "p99"], "p99")],
+)
+def test_unknown_agent_or_persona_is_an_error_naming_it(
+    bench_root: Path, capsys: pytest.CaptureFixture[str], args: list[str], named: str
+) -> None:
+    code = main(["run", "--config", str(bench_root / "bench.yaml"), *args], provider=scripted())
+
+    assert code != 0
+    assert named in capsys.readouterr().err
+    assert not (bench_root / "runs").exists()  # nothing written for a bad selection
+
+
+def test_each_persona_run_gets_a_fresh_agent(bench_root: Path) -> None:
+    provider = FakeProvider(
+        {
+            "user_sim": ["run one ends <<END>>", "run two ends <<END>>"],
+            "agent": ["first run reply", "second run reply"],
+        }
+    )
+    run_dir = run_bench(bench_root, provider, "--personas", "p07", "--runs", "2")
+
+    agent_calls = [r for r in provider.requests if r.role == "agent"]
+    # run 2 starts from nothing: no trace of run 1 in what the agent sees
+    assert [(m.role, m.content) for m in agent_calls[1].messages[1:]] == [("user", OPENING)]
+    assert (run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run2.jsonl").exists()
+
+
+def test_a_failed_model_call_truncates_the_conversation_and_names_it(
+    bench_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    provider = FakeProvider({"user_sim": [], "agent": ["reply one"]})  # the simulator call at turn 2 fails
+
+    code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "1"], provider=provider)
+
+    assert code != 0
+    err = capsys.readouterr().err
+    assert "baseline/p07_reassurance/run1" in err
+    assert "Traceback" not in err
+    (run_dir,) = (bench_root / "runs").glob("*_test")
+    lines = read_jsonl(run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run1.jsonl")
+    assert [m["role"] for m in lines if m["type"] == "message"] == ["user", "agent"]  # kept what happened
+    assert lines[-1]["type"] == "end"
+    assert lines[-1]["status"] == "truncated"
+    assert lines[-1]["ended_by"] == "error"

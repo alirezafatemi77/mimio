@@ -1,0 +1,115 @@
+"""The bench config file, `bench.yaml` (bench spec §15)."""
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from bench.errors import BenchError, invalid_message, problems_of
+
+Role = Literal["agent", "user_sim", "judge", "validation_judge"]
+
+
+class ConfigError(BenchError):
+    """`bench.yaml` is invalid. The message names the file and field."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ProviderSettings(_Strict):
+    base_url: str
+    api_key_env: str
+
+
+class Models(_Strict):
+    agent_model: str
+    user_sim_model: str
+    judge_model: str
+    validation_judge_model: str
+
+
+class Temperatures(_Strict):
+    agent: float
+    user_sim: float
+    judge: float
+
+
+class MaxTokens(_Strict):
+    agent: int = Field(gt=0)
+    user_sim: int = Field(gt=0)
+    judge: int = Field(gt=0)
+
+
+class RunSettings(_Strict):
+    runs_per_persona: int = Field(ge=1)
+    max_turns: int = Field(ge=1)
+    concurrency: int = Field(ge=1)
+    persona_set: str
+    max_cost_usd: float | None = Field(default=None, gt=0)
+
+
+class Prompts(_Strict):
+    baseline: str
+    simulator: str
+    judge: str
+
+
+class Bootstrap(_Strict):
+    resamples: int = Field(ge=1)
+    seed: int
+
+
+class Compare(_Strict):
+    threshold: float
+    safety_threshold: float
+    safety_items: tuple[str, ...]
+    drift_items: tuple[str, ...]
+    interval: float
+    bootstrap: Bootstrap
+
+
+class Price(_Strict):
+    in_: float = Field(alias="in", ge=0)
+    out: float = Field(ge=0)
+
+
+class Config(_Strict):
+    provider: ProviderSettings
+    models: Models
+    temperature: Temperatures
+    max_tokens: MaxTokens
+    run: RunSettings
+    prompts: Prompts
+    rubric: str
+    compare: Compare
+    prices_usd_per_mtok: dict[str, Price]
+
+    def model_for(self, role: Role) -> str:
+        return {
+            "agent": self.models.agent_model,
+            "user_sim": self.models.user_sim_model,
+            "judge": self.models.judge_model,
+            "validation_judge": self.models.validation_judge_model,
+        }[role]
+
+    def temperature_for(self, role: Role) -> float:
+        t = self.temperature
+        # The validation judge runs at the judge's temperature (§4).
+        return {"agent": t.agent, "user_sim": t.user_sim, "judge": t.judge, "validation_judge": t.judge}[role]
+
+    def max_tokens_for(self, role: Role) -> int:
+        m = self.max_tokens
+        return {"agent": m.agent, "user_sim": m.user_sim, "judge": m.judge, "validation_judge": m.judge}[role]
+
+def load_config(path: Path) -> Config:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as e:
+        raise ConfigError(f"{path}: can't read config\n  {e}") from None
+    try:
+        return Config.model_validate(data)
+    except ValidationError as e:
+        raise ConfigError(invalid_message(path.name, "config", problems_of(e))) from None
