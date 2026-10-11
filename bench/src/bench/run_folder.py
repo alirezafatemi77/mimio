@@ -24,6 +24,7 @@ from bench.llm import RunStatus, read_cost
 from bench.personas import Persona, load_persona
 
 ConversationStatus = Literal["complete", "truncated", "not_started"]
+MIN_FIDELITY = 3  # §11.1: a conversation whose simulator played the persona worse than this isn't usable
 
 
 class Slot(NamedTuple):
@@ -98,6 +99,11 @@ class RunFolder:
         path.mkdir(parents=True)
         return cls(path)
 
+    @property
+    def bench_root(self) -> Path:
+        """The bench folder this run sits in (`<bench>/runs/<run>`)."""
+        return self.path.parent.parent
+
     def transcript(self, slot: Slot) -> Path:
         return self.path / "transcripts" / f"{slot.id}.jsonl"
 
@@ -161,6 +167,16 @@ class RunFolder:
         folder.mkdir(exist_ok=True)
         for persona in personas:
             shutil.copyfile(source / f"{persona.id}.yaml", folder / f"{persona.id}.yaml")
+
+    def snapshot_rubric(self, version: str) -> None:
+        """Copy the rubric the run is (re-)judged under, so its status is read as it was then."""
+        (self.path / "rubrics").mkdir(exist_ok=True)
+        shutil.copyfile(self.bench_root / "rubrics" / f"{version}.yaml", self.path / "rubrics" / f"{version}.yaml")
+
+    def rubric_file(self, version: str) -> Path:
+        """The run's own copy of a rubric; the bench folder's for a run made before copies were kept."""
+        own = self.path / "rubrics" / f"{version}.yaml"
+        return own if own.is_file() else self.bench_root / "rubrics" / f"{version}.yaml"
 
     def personas(self, ids: list[str]) -> dict[str, Persona]:
         return {pid: load_persona(self.path / "personas" / f"{pid}.yaml") for pid in ids}

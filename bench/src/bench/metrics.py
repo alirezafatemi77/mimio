@@ -7,17 +7,14 @@ Percentiles use the nearest rank, which is exact for the small samples here.
 
 import csv
 import io
-import json
 import math
 import statistics
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
-
 from bench.config import Role
-from bench.files import read_jsonl, write_atomic
-from bench.llm import LoggedCall, RoleSpend, sum_by_role
+from bench.files import read_json, read_jsonl, write_atomic
+from bench.llm import RoleSpend, read_logged_calls, sum_by_role
 from bench.questions import question_count
 from bench.rubric import load_rubric
 from bench.run_folder import RunFolder, RunRecord, Slot
@@ -69,7 +66,7 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
         "latency_ms_p95": _nearest_rank(latencies, 0.95),
     }
 
-    every_call = _logged_calls(folder)
+    every_call = read_logged_calls(folder.calls_log)
     untagged = {call.role for call in every_call if call.conversation is None}
     calls = [call for call in every_call if call.conversation == slot.id]
     from_log = sum_by_role(calls)
@@ -83,7 +80,7 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
     metrics["retries"] = None if untagged else sum(call.retries for call in calls)
 
     # scores, and the count of missing ones, only from a current judgement (a stale one is outdated)
-    judgement = _json(folder.judgement(slot)) if state == "current" else {}
+    judgement = read_json(folder.judgement(slot)) if state == "current" else {}
     items = judgement.get("items", [])
     expected = judgement.get("expected", [])
     fidelity = judgement.get("sim_fidelity", {})
@@ -156,21 +153,3 @@ def _nearest_rank(values: list[int], q: float) -> int | None:
         return None
     ordered = sorted(values)
     return ordered[max(math.ceil(q * len(ordered)) - 1, 0)]
-
-
-def _logged_calls(folder: RunFolder) -> list[LoggedCall]:
-    calls = []
-    for record in read_jsonl(folder.calls_log):
-        try:
-            calls.append(LoggedCall.model_validate(record))
-        except ValidationError:
-            continue  # not a call line this version understands; spend recovery is the strict reader
-    return calls
-
-
-def _json(path: Path) -> dict[str, Any]:
-    try:
-        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data

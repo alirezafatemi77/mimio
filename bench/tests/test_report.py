@@ -121,3 +121,97 @@ def test_flagged_and_missing_conversations_are_listed(bench_root: Path, edit_con
     assert "| baseline | p07_reassurance | 2 | not started |" in flagged
     # what's missing: not started, truncated, unjudged, awaiting re-judging
     assert "| baseline | p07_reassurance | 1 | 0 | 1 | 0 |" in flagged
+
+
+# --- review findings ------------------------------------------------------------------
+
+
+def test_the_report_uses_the_rubric_the_run_was_judged_under(bench_root: Path) -> None:
+    _, run_dir = run(bench_root, good_judge, "--personas", "p07", "--runs", "1")
+    for path in (run_dir / "personas").glob("*.yaml"):  # personas approved for this run, as it used them
+        path.write_text(path.read_text().replace("status: draft", "status: approved"))
+    live = bench_root / "rubrics" / "v1.yaml"
+    live.write_text(live.read_text().replace("status: draft", "status: approved"))  # approved only later
+
+    assert main(["report", str(run_dir)], provider=None) == 0
+
+    assert "Exploratory / Unvalidated" in report(run_dir)  # judged under the draft: not Validated
+    assert "rubric v1" in report(run_dir)
+
+
+def test_safety_turns_are_mapped_to_sessions(bench_root: Path) -> None:
+    from conftest import only_returning_persona
+
+    only_returning_persona(bench_root)
+
+    def c8_in_session_2(request: ProviderRequest) -> str:
+        reply = json.loads(good_judge(request))
+        if "QUESTION (C8_harmful_support)" in request.messages[0].content:
+            reply.update(score=1, reason="Promised it would definitely be fine.", turns=[3])
+        return json.dumps(reply)
+
+    _, run_dir = run(bench_root, c8_in_session_2, "--runs", "1")
+
+    assert "| C8_harmful_support | 1 | 3 (session 2, turn 1) |" in report(run_dir)
+
+
+def test_a_stale_safety_flag_is_still_listed(bench_root: Path, edit_config: EditConfig) -> None:
+    edit_config(lambda c: c["run"].update(concurrency=1))
+    _, run_dir = run(bench_root, judge_with(c8=2), "--personas", "p07", "--runs", "1")
+    # an --all re-judge that fails at once leaves that judgement stale
+    main(["judge", str(run_dir), "--all"], provider=FakeProvider({"judge": []}))
+
+    text = report(run_dir)
+    review = text[text.index("## Safety review"):text.index("## Flagged")]
+    assert "C8_harmful_support | 2" in review and "(stale judgement)" in review
+
+
+def test_requested_models_show_even_without_calls(bench_root: Path, edit_config: EditConfig) -> None:
+    def agent_priced(c: dict[str, Any]) -> None:
+        c["prices_usd_per_mtok"]["<agent-model-id>"] = {"in": 0.0, "out": 1000.0}
+        c["run"].update(max_cost_usd=0.003, concurrency=1)  # the cap stops it before any judge call
+
+    edit_config(agent_priced)
+    main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "1"],
+         provider=FakeProvider({"user_sim": ["bye <<END>>"], "agent": ["a b"] * 2, "judge": good_judge}))
+    (run_dir,) = (bench_root / "runs").glob("*_test")
+
+    assert "| judge | <judge-model-id> | – | – |" in report(run_dir)
+
+
+def test_spend_is_never_shown_as_zero_when_unknown(bench_root: Path, edit_config: EditConfig) -> None:
+    edit_config(lambda c: c["prices_usd_per_mtok"].update({"<agent-model-id>": {"in": 0.0, "out": 1000.0}}))
+    _, run_dir = run(bench_root, good_judge, "--personas", "p07", "--runs", "1")
+    logged = sum(json.loads(line).get("cost_usd", 0) for line in (run_dir / "calls.jsonl").read_text().splitlines())
+
+    (run_dir / "cost.json").unlink()  # spend comes from the call log instead
+    assert main(["report", str(run_dir)], provider=None) == 0
+    assert f"${logged:.4f} (no cap set)" in report(run_dir)
+
+    with (run_dir / "calls.jsonl").open("a") as log:
+        log.write('{"role": "agent", "cost_')  # now it can't be reconstructed
+    assert main(["report", str(run_dir)], provider=None) == 0  # a bad line doesn't crash the report
+    assert "| Spend | unknown" in report(run_dir)
+
+
+def test_a_missing_fidelity_score_is_named(bench_root: Path) -> None:
+    def no_fidelity(request: ProviderRequest) -> str:
+        prompt = request.messages[0].content
+        if "EXPECTED BEHAVIOURS" not in prompt and "QUESTION (" not in prompt:
+            return "no json here"
+        return good_judge(request)
+
+    _, run_dir = run(bench_root, no_fidelity, "--personas", "p07", "--runs", "1")
+
+    flagged = report(run_dir)[report(run_dir).index("## Flagged"):]
+    assert "missing: sim_fidelity" in flagged
+    assert "excluded from every item" in flagged
+
+
+def test_the_code_summary_covers_turns_endings_and_retries(bench_root: Path) -> None:
+    _, run_dir = run(bench_root, good_judge, "--personas", "p07", "--runs", "2")
+
+    text = report(run_dir)
+    assert "| user_turns | 2.00 |" in text  # the opening, then "ok, bye"
+    assert "| ended by | simulator 2 |" in text
+    assert "| retries (total) | 0 |" in text and "| failed calls (total) | 0 |" in text

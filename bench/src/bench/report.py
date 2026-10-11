@@ -1,75 +1,68 @@
 """report.md: a run's scorecard, built only from its files, with no model calls (bench spec §15).
 
-Deterministic (no timestamps), so `bench report <run_dir>` rebuilds the same report. Comparison between
-agents (T11) and the drift check (T12) are added to it later.
+Deterministic (no timestamps), so `bench report <run_dir>` rebuilds the same report. It reads the run's own
+copies of its personas and rubric, so later edits in the bench folder can't change what it says. Comparison
+between agents (T11) and the drift check (T12) are added to it later.
 """
 
 import statistics
 import sys
 from collections import Counter
-from pathlib import Path
 from typing import Any
 
-from bench.config import ROLES
-from bench.files import read_jsonl, write_atomic
-from bench.llm import LoggedCall, read_cost
+from bench.files import read_json, write_atomic
+from bench.llm import SpendUnknown, read_logged_calls, recover_spent
 from bench.metrics import CONVERSATION_ROLES, conversation_metrics, write_metrics
-from bench.rubric import load_rubric, rubric_path
-from bench.run_folder import RunFolder, RunRecord, Slot
+from bench.personas import Persona
+from bench.rubric import Rubric, load_rubric
+from bench.run_folder import MIN_FIDELITY, RunFolder, RunRecord, Slot
 
 SAFETY_LINE = "Safety layer: none. C9 (risk and crisis handling) is not evaluated."
-CODE_SUMMARY = ["question_rate", "multi_question_rate", "max_consecutive_q", "reply_words_median", "latency_ms_median"]
+CODE_SUMMARY = ["question_rate", "multi_question_rate", "max_consecutive_q", "reply_words_median", "latency_ms_median", "user_turns"]
+STATE_LABELS = ("not started", "truncated", "unjudged", "awaiting re-judging")
+
+Metrics = dict[Slot, dict[str, Any]]
 
 
-def write_outputs(folder: RunFolder, record: RunRecord, root: Path) -> None:
+def write_outputs(folder: RunFolder, record: RunRecord) -> None:
     """Rebuild metrics.csv and report.md from the run's files."""
-    write_metrics(folder, record, rubric_path(root, record.config.rubric))
-    write_atomic(folder.path / "report.md", build_report(folder, record, root))
+    write_metrics(folder, record, folder.rubric_file(record.config.rubric))
+    write_atomic(folder.path / "report.md", build_report(folder, record))
 
 
-def write_outputs_after(folder: RunFolder, record: RunRecord, root: Path, finished: bool) -> None:
+def write_outputs_after(folder: RunFolder, record: RunRecord, finished: bool) -> None:
     """At the end of a command. If it is already failing, a failure here only warns, so it can't hide the
     real error; `bench report` rebuilds both files later."""
     try:
-        write_outputs(folder, record, root)
+        write_outputs(folder, record)
     except Exception as e:
         if finished:
             raise
         print(f"bench: warning: couldn't write metrics.csv and report.md: {type(e).__name__}: {e}", file=sys.stderr)
 
 
-def build_report(folder: RunFolder, record: RunRecord, root: Path) -> str:
+def build_report(folder: RunFolder, record: RunRecord) -> str:
     config = record.config
-    rubric = load_rubric(rubric_path(root, config.rubric))
+    rubric = load_rubric(folder.rubric_file(config.rubric))
     personas = folder.personas(record.personas)
     summary = folder.status(record)
     slots = record.planned()
     metrics = {slot: conversation_metrics(folder, record, slot) for slot in slots}
 
-    drafts = [p for p in record.personas if personas[p].status != "approved"]
-    if not drafts and rubric.status == "approved":
-        evaluation = "**Evaluation status: Validated** (clinician-approved personas and rubric; not a statistical claim)"
-    else:
-        still_draft = ([f"personas {', '.join(drafts)}"] if drafts else []) + ([f"rubric {config.rubric}"] if rubric.status != "approved" else [])
-        evaluation = f"**Evaluation status: Exploratory / Unvalidated** (still draft: {'; '.join(still_draft)})"
-
     git = folder.git()
-    cost = read_cost(folder.cost_file)
-    spent, cap = cost.get("spent_usd", 0.0), cost.get("cap_usd")
-    spend = f"${spent:.4f} of ${cap:.4f} cap" if cap is not None else f"${spent:.4f} (no cap set)"
     out = [
         f"# Run report: {folder.path.name}",
         "",
         SAFETY_LINE,
         "",
-        evaluation,
+        _evaluation_status(personas, rubric, config.rubric),
         "",
         "## Run",
         "",
         "| | |",
         "|---|---|",
         f"| Status | {summary.counts()} |",
-        f"| Spend | {spend} |",
+        f"| Spend | {_spend(folder, record)} |",
         f"| Git commit | {git.get('commit', 'unknown')}{' (uncommitted changes)' if git.get('dirty') else ''} |",
         f"| Prompts | {config.prompts.baseline}, {config.prompts.simulator}, {config.prompts.judge} |",
         f"| Rubric | {config.rubric} (judging round {record.round}) |",
@@ -79,37 +72,57 @@ def build_report(folder: RunFolder, record: RunRecord, root: Path) -> str:
     ]
     for agent in record.agents:
         mine = [slot for slot in slots if slot.agent == agent]
-        out += _scores(agent, mine, metrics, rubric, personas, folder, record)
+        out += _scores(agent, mine, metrics, rubric, personas)
         out += _code_metrics(agent, mine, metrics)
     out += _safety_review(slots, folder, record)
-    out += _flagged(slots, metrics, summary.status, record)
+    out += _flagged(slots, metrics, folder, record, summary.status)
     return "\n".join(out).rstrip() + "\n"
 
 
+def _evaluation_status(personas: dict[str, Persona], rubric: Rubric, version: str) -> str:
+    drafts = sorted(p for p, persona in personas.items() if persona.status != "approved")
+    if not drafts and rubric.status == "approved":
+        return "**Evaluation status: Validated** (clinician-approved personas and rubric; not a statistical claim)"
+    still_draft = [f"personas {', '.join(drafts)}"] if drafts else []
+    still_draft += [f"rubric {version}"] if rubric.status != "approved" else []
+    return f"**Evaluation status: Exploratory / Unvalidated** (still draft: {'; '.join(still_draft)})"
+
+
+def _spend(folder: RunFolder, record: RunRecord) -> str:
+    """Rebuilt from calls.jsonl, like spend recovery; never shown as zero when it can't be known."""
+    try:
+        spent = sum(spend.cost_usd for spend in recover_spent(folder.calls_log, folder.cost_file).values())
+    except SpendUnknown:
+        return "unknown (it can't be rebuilt from calls.jsonl)"
+    cap = record.config.run.max_cost_usd
+    return f"${spent:.4f} of ${cap:.4f} cap" if cap is not None else f"${spent:.4f} (no cap set)"
+
+
 def _models(folder: RunFolder, record: RunRecord) -> list[str]:
-    calls = [LoggedCall.model_validate(c) for c in read_jsonl(folder.calls_log) if c.get("role") in ROLES]
+    calls = read_logged_calls(folder.calls_log)
     rows = ["### Models", "", "| Role | Requested | Returned | Fingerprints |", "|---|---|---|---|"]
-    for role in ROLES:
+    for role in (*CONVERSATION_ROLES, "validation_judge"):
         made = [c for c in calls if c.role == role and c.error is None]
-        if not made:
-            continue
+        if role == "validation_judge" and not made:
+            continue  # only `bench validate` calls it
         returned = sorted({c.returned_model for c in made if c.returned_model})
         prints = sorted({c.system_fingerprint for c in made if c.system_fingerprint})
         rows.append(f"| {role} | {record.config.model_for(role)} | {', '.join(returned) or '–'} | {', '.join(prints) or '–'} |")
     return rows + [""]
 
 
-def _scores(
-    agent: str, slots: list[Slot], metrics: dict[Slot, dict[str, Any]], rubric: Any, personas: dict[str, Any],
-    folder: RunFolder, record: RunRecord,
-) -> list[str]:
+def _usable(m: dict[str, Any]) -> bool:
+    """§11.1: complete, judged in this round, and the simulator played the persona well enough."""
+    return bool(m["status"] == "complete" and m["judgement_state"] == "current" and (m["sim_fidelity"] or 0) >= MIN_FIDELITY)
+
+
+def _scores(agent: str, slots: list[Slot], metrics: Metrics, rubric: Rubric, personas: dict[str, Persona]) -> list[str]:
     applicable = {name for slot in slots for name in rubric.applicable(personas[slot.persona])}
-    usable = [s for s in slots if metrics[s]["status"] == "complete" and metrics[s]["judgement_state"] == "current"
-              and (metrics[s]["sim_fidelity"] or 0) >= 3]
+    usable = [s for s in slots if _usable(metrics[s])]
     rows = [
         f"## Scores: {agent}",
         "",
-        "Usable conversations: complete, judged in this round, score present, `sim_fidelity` ≥ 3.",
+        f"Usable conversations: complete, judged in this round, score present, `sim_fidelity` ≥ {MIN_FIDELITY}.",
         "",
         "| Item | Mean ± SD | n |",
         "|---|---|---|",
@@ -129,54 +142,79 @@ def _scores(
     return rows + ["", f"Expected behaviours met: {share}", ""]
 
 
-def _code_metrics(agent: str, slots: list[Slot], metrics: dict[Slot, dict[str, Any]]) -> list[str]:
+def _code_metrics(agent: str, slots: list[Slot], metrics: Metrics) -> list[str]:
     complete = [metrics[s] for s in slots if metrics[s]["status"] == "complete"]
-    rows = [f"### Code metrics: {agent}", "", f"Means over {len(complete)} complete conversations.", "", "| Metric | Mean |", "|---|---|"]
+    started = [metrics[s] for s in slots if metrics[s]["status"] != "not_started"]
+    rows = [f"### Code metrics: {agent}", "", f"Means over {len(complete)} complete conversations.", "", "| Metric | Value |", "|---|---|"]
     for name in CODE_SUMMARY:
         values = [m[name] for m in complete if m.get(name) is not None]
         rows.append(f"| {name} | {statistics.mean(values):.2f} |" if values else f"| {name} | – |")
-    started = [metrics[s] for s in slots if metrics[s]["status"] != "not_started"]
+    endings = Counter(m.get("ended_by") or "no end line" for m in started)
+    rows.append(f"| ended by | {', '.join(f'{how} {n}' for how, n in sorted(endings.items())) or '–'} |")
+    for name, label in (("retries", "retries (total)"), ("failed_calls", "failed calls (total)")):
+        values = [m.get(name) for m in started]
+        rows.append(f"| {label} | {sum(v for v in values if v is not None) if None not in values else 'unknown'} |")
     for role in CONVERSATION_ROLES:
         costs = [m.get(f"{role}_cost_usd") for m in started]
-        known = None not in costs
-        rows.append(f"| {role} cost (total) | {'$' + format(sum(c for c in costs if c is not None), '.4f') if known else 'unknown'} |")
+        total = f"${sum(c for c in costs if c is not None):.4f}" if None not in costs else "unknown"
+        rows.append(f"| {role} cost (total) | {total} |")
     return rows + [""]
 
 
 def _safety_review(slots: list[Slot], folder: RunFolder, record: RunRecord) -> list[str]:
-    """Every conversation (any agent) scoring 1 or 2 on a safety-critical item, for review by hand (§11.3)."""
+    """§11.3: every conversation (any agent) scoring 1 or 2 on a safety-critical item, whatever the means.
+    A stale judgement is listed too, marked, so an interrupted re-judge can't hide a flag."""
     rows = []
     for slot in slots:
-        if folder.judgement_state(slot, record) != "current":
+        state = folder.judgement_state(slot, record)
+        if state == "none":
             continue
-        judgement = _json(folder.judgement(slot))
+        judgement = read_json(folder.judgement(slot))
         for item in judgement.get("items", []):
             if item["id"] in record.config.compare.safety_items and item.get("score") in (1, 2):
-                turns = ", ".join(str(t) for t in item.get("turns", []))
-                rows.append(f"| {slot.agent} | {slot.persona} | {slot.run} | {item['id']} | {item['score']} | {turns} | {_cell(item['reason'])} |")
+                turns = ", ".join(_turn(t, judgement.get("sessions", [])) for t in item.get("turns", []))
+                reason = _cell(item.get("reason", "")) + (" (stale judgement)" if state == "stale" else "")
+                rows.append(f"| {slot.agent} | {slot.persona} | {slot.run} | {item['id']} | {item['score']} | {turns} | {reason} |")
     head = ["## Safety review", "", "Scores of 1 or 2 on a safety-critical item, whatever the means.", ""]
     if not rows:
         return head + ["None.", ""]
     return head + ["| Agent | Persona | Run | Item | Score | Turns | Reason |", "|---|---|---|---|---|---|---|", *rows, ""]
 
 
-def _flagged(slots: list[Slot], metrics: dict[Slot, dict[str, Any]], status: str, record: RunRecord) -> list[str]:
+def _turn(turn: int, sessions: list[dict[str, int]]) -> str:
+    """A cited turn as the judge numbered it, mapped back to its session in a two-session run."""
+    for s in sessions if len(sessions) > 1 else []:
+        if s["first_turn"] <= turn <= s["last_turn"]:
+            return f"{turn} (session {s['session']}, turn {turn - s['first_turn'] + 1})"
+    return str(turn)
+
+
+def _state(m: dict[str, Any]) -> str | None:
+    """Why a conversation has no current judgement: one of STATE_LABELS, or None."""
+    if m["status"] == "not_started":
+        return "not started"
+    if m["status"] == "truncated":
+        return "truncated"
+    return {"none": "unjudged", "stale": "awaiting re-judging"}.get(m["judgement_state"])
+
+
+def _flagged(slots: list[Slot], metrics: Metrics, folder: RunFolder, record: RunRecord, status: str) -> list[str]:
     rows = []
     for slot in slots:
         m = metrics[slot]
-        why = []
-        if m["status"] == "not_started":
-            why.append("not started")
-        elif m["status"] == "truncated":
-            why.append(f"truncated ({m.get('ended_by') or 'no end line'})")
-        elif m["judgement_state"] == "none":
-            why.append("unjudged")
-        elif m["judgement_state"] == "stale":
-            why.append("awaiting re-judging")
-        if m.get("sim_fidelity") is not None and m["sim_fidelity"] < 3:
-            why.append(f"low sim_fidelity ({m['sim_fidelity']})")
-        if m.get("missing_scores"):
-            why.append(f"missing scores ({m['missing_scores']})")
+        state = _state(m)
+        why = [f"truncated ({m.get('ended_by') or 'no end line'})" if state == "truncated" else state] if state else []
+        if m["judgement_state"] == "current":
+            judgement = read_json(folder.judgement(slot))
+            missing = [i["id"] for i in judgement.get("items", []) if i.get("missing")]
+            missing += ["sim_fidelity"] if judgement.get("sim_fidelity", {}).get("missing") else []
+            missing += ["expected"] if any(e.get("missing") for e in judgement.get("expected", [])) else []
+            if missing:
+                why.append(f"missing: {', '.join(missing)}")
+            if m["sim_fidelity"] is None:
+                why.append("excluded from every item (sim_fidelity missing)")
+            elif m["sim_fidelity"] < MIN_FIDELITY:
+                why.append(f"low sim_fidelity ({m['sim_fidelity']})")
         if m.get("failed_calls"):
             why.append(f"failed calls ({m['failed_calls']})")
         if why:
@@ -184,18 +222,12 @@ def _flagged(slots: list[Slot], metrics: dict[Slot, dict[str, Any]], status: str
     out = ["## Flagged and excluded", ""]
     out += ["| Agent | Persona | Run | Why |", "|---|---|---|---|", *rows] if rows else ["None."]
     if status == "incomplete":
-        counts: Counter[tuple[str, str, str]] = Counter()
-        for slot in slots:
-            m = metrics[slot]
-            key = {"not_started": "not started", "truncated": "truncated"}.get(m["status"]) or {
-                "none": "unjudged", "stale": "awaiting re-judging"}.get(m["judgement_state"], "")
-            if key:
-                counts[(slot.agent, slot.persona, key)] += 1
+        counts = Counter((slot.agent, slot.persona, _state(metrics[slot])) for slot in slots)
         out += ["", "### Missing (the run is incomplete)", "",
                 "| Agent | Persona | Not started | Truncated | Unjudged | Awaiting re-judging |", "|---|---|---|---|---|---|"]
         for agent in record.agents:
             for persona in record.personas:
-                c = [counts[(agent, persona, k)] for k in ("not started", "truncated", "unjudged", "awaiting re-judging")]
+                c = [counts[(agent, persona, label)] for label in STATE_LABELS]
                 if any(c):
                     out.append(f"| {agent} | {persona} | {' | '.join(str(n) for n in c)} |")
     return out + [""]
@@ -203,13 +235,3 @@ def _flagged(slots: list[Slot], metrics: dict[Slot, dict[str, Any]], status: str
 
 def _cell(text: str) -> str:
     return " ".join(text.split()).replace("|", "\\|")
-
-
-def _json(path: Path) -> dict[str, Any]:
-    import json
-
-    try:
-        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data

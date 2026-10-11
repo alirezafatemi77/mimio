@@ -12,13 +12,13 @@ from bench.judge import judge_factory
 from bench.llm import LLMClient, Provider, recover_spent
 from bench.report import write_outputs_after
 from bench.parallel import raise_if_failed, run_in_parallel
-from bench.rubric import rubric_path
 from bench.run_folder import RunFolder, RunRecord, RunSummary, Slot
 
 def judge_run(folder: RunFolder, record: RunRecord, provider: Provider) -> RunSummary:
     """Judge every finished conversation without a current judgement (this round, these versions)."""
-    root = folder.path.parent.parent  # the bench folder: runs/<run> sits inside it
+    root = folder.bench_root
     config = record.config
+    folder.snapshot_rubric(config.rubric)  # judged under this rubric now: the report reads its status as of now
     personas = folder.personas(record.personas)
     spent = recover_spent(folder.calls_log, folder.cost_file)  # fails closed before any API call
     client = LLMClient(config, provider, folder.calls_log, folder.cost_file, spent=spent)
@@ -44,6 +44,6 @@ def judge_run(folder: RunFolder, record: RunRecord, provider: Provider) -> RunSu
     finally:
         summary = folder.status(record)
         client.finish(summary.status)
-        write_outputs_after(folder, record, root, finished)
+        write_outputs_after(folder, record, finished)
     raise_if_failed(failures, f"judging stopped. {summary.describe()} Run `bench judge` (without --all) to resume. First failure")
     return summary
