@@ -12,7 +12,9 @@ import re
 # formatting that closes around it (** _ ~ ) ]), then whitespace, the end of the text, or a symbol such as
 # an emoji. A closing quote right after it means a quoted question, someone else's, which doesn't count;
 # a letter right after it (as in a URL's "?id=1") means it doesn't end a sentence.
-_QUESTION_END = re.compile(r"[?？؟][?？؟!.…]*[*_~)\]]*(?=\s|$|[^\w\"'“”‘’«»])")
+# The ending is read in full before the check (possessive `*+`, Python 3.11+): without that, the regex
+# could back off a "!" or "**" and test the boundary there, slipping past the quote that follows.
+_QUESTION_END = re.compile(r"[?？؟][?？؟!.…]*+[*_~)\]]*+(?=\s|$|[^\w\"'“”‘’«»])")
 
 
 def question_count(text: str) -> int:

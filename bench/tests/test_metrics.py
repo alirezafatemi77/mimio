@@ -192,3 +192,51 @@ def test_a_truncated_conversation_has_metrics_but_no_scores(tmp_path: Path) -> N
     assert (m["status"], m["ended_by"], m["judgement_state"]) == ("truncated", "cap", "none")
     assert m["question_rate"] == 1.0 and m["latency_ms_median"] == 120
     assert m["sim_fidelity"] is None and m["missing_scores"] is None
+
+
+def strip_conversation_tags(folder: RunFolder) -> None:
+    """Turn calls.jsonl into the older format, from before calls were tagged with their conversation."""
+    lines = [json.loads(line) for line in folder.calls_log.read_text().splitlines()]
+    folder.calls_log.write_text("".join(json.dumps({k: v for k, v in c.items() if k != "conversation"}) + "\n" for c in lines))
+
+
+def priced_run(root: Path) -> RunFolder:
+    import yaml
+
+    config = yaml.safe_load((root / "bench.yaml").read_text())
+    for model, price in [("<agent-model-id>", (3.0, 15.0)), ("<user-sim-model-id>", (0.5, 1.5)), ("<judge-model-id>", (1.0, 5.0))]:
+        config["prices_usd_per_mtok"][model] = {"in": price[0], "out": price[1]}
+    (root / "bench.yaml").write_text(yaml.safe_dump(config))
+    provider = FakeProvider({"user_sim": lambda r: "and now? bye <<END>>", "agent": lambda r: "Okay. What helps?", "judge": good_judge})
+    assert main(["run", "--config", str(root / "bench.yaml"), "--label", "test", "--personas", "p07", "--runs", "1"], provider=provider) == 0
+    (run_dir,) = (root / "runs").glob("*_test")
+    return RunFolder(run_dir)
+
+
+def test_an_older_log_without_tags_never_reports_zero_usage(bench_root: Path) -> None:
+    folder = priced_run(bench_root)
+    record = folder.load_record()
+    tagged = conversation_metrics(folder, record, SLOT)
+    assert tagged["agent_cost_usd"] > 0 and tagged["judge_cost_usd"] > 0
+
+    strip_conversation_tags(folder)
+    older = conversation_metrics(folder, record, SLOT)
+
+    # agent and simulator usage comes from the transcript: the same as the tagged log said
+    for role in ("agent", "user_sim"):
+        for field in ("tokens_in", "tokens_out", "cost_usd"):
+            assert older[f"{role}_{field}"] == tagged[f"{role}_{field}"], f"{role}_{field}"
+    # judge calls, failed calls and retries can't be tied to a conversation: unknown, not zero
+    assert (older["judge_tokens_in"], older["judge_cost_usd"]) == (None, None)
+    assert (older["failed_calls"], older["retries"]) == (None, None)
+
+
+def test_re_judging_an_older_run_still_leaves_judge_usage_unknown(bench_root: Path) -> None:
+    folder = priced_run(bench_root)
+    strip_conversation_tags(folder)
+
+    assert main(["judge", str(folder.path), "--all"], provider=FakeProvider({"judge": good_judge})) == 0
+
+    row = next(csv.DictReader((folder.path / "metrics.csv").open()))
+    assert row["judge_cost_usd"] == ""  # the new round is tagged, the first isn't: a total would be wrong
+    assert float(row["agent_cost_usd"]) > 0

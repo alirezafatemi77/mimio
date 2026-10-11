@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from bench.config import Role
 from bench.files import read_jsonl, write_atomic
-from bench.llm import LoggedCall, sum_by_role
+from bench.llm import LoggedCall, RoleSpend, sum_by_role
 from bench.questions import question_count
 from bench.rubric import load_rubric
 from bench.run_folder import RunFolder, RunRecord, Slot
@@ -39,6 +39,11 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
     In a two-session run, `user_turns` counts both sessions and `ended_by` is how the last one ended.
     Judge tokens and cost include every judging round (the real spend). `retries` are the provider's;
     a judge parse retry shows as one more judge call.
+
+    Usage comes from the conversation's tagged lines in calls.jsonl. A role with untagged lines (a log from
+    before calls were tagged) can't be attributed from the log: agent and simulator usage then comes from
+    the transcript, where each message records its call's tokens (priced at the run's prices); judge usage,
+    failed calls and retries are left unknown (None). Never reported as zero.
     """
     state = folder.judgement_state(slot, record)
     metrics: dict[str, Any] = {"status": folder.conversation_status(slot), "judgement_state": state}
@@ -65,14 +70,18 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
         "latency_ms_p95": _nearest_rank(latencies, 0.95),
     }
 
-    calls = [call for call in _logged_calls(folder) if call.conversation == slot.id]
-    spend = sum_by_role(calls)
+    every_call = _logged_calls(folder)
+    untagged = {call.role for call in every_call if call.conversation is None}
+    calls = [call for call in every_call if call.conversation == slot.id]
+    from_log = sum_by_role(calls)
+    from_transcript = _transcript_usage(messages, record)
     for role in CONVERSATION_ROLES:
-        metrics[f"{role}_tokens_in"] = spend[role].tokens_in
-        metrics[f"{role}_tokens_out"] = spend[role].tokens_out
-        metrics[f"{role}_cost_usd"] = round(spend[role].cost_usd, 10)
-    metrics["failed_calls"] = sum(call.error is not None for call in calls)
-    metrics["retries"] = sum(call.retries for call in calls)
+        usage = from_log[role] if role not in untagged else from_transcript.get(role)
+        metrics[f"{role}_tokens_in"] = None if usage is None else usage.tokens_in
+        metrics[f"{role}_tokens_out"] = None if usage is None else usage.tokens_out
+        metrics[f"{role}_cost_usd"] = None if usage is None else round(usage.cost_usd, 10)
+    metrics["failed_calls"] = None if untagged else sum(call.error is not None for call in calls)
+    metrics["retries"] = None if untagged else sum(call.retries for call in calls)
 
     # scores, and the count of missing ones, only from a current judgement (a stale one is outdated)
     judgement = _json(folder.judgement(slot)) if state == "current" else {}
@@ -116,6 +125,21 @@ def write_metrics_after(folder: RunFolder, record: RunRecord, rubric_file: Path,
         if finished:
             raise
         print(f"bench: warning: couldn't write metrics.csv: {type(e).__name__}: {e}", file=sys.stderr)
+
+
+def _transcript_usage(messages: list[dict[str, Any]], record: RunRecord) -> dict[Role, RoleSpend]:
+    """Agent and simulator usage from the transcript: each message records the tokens of its call(s)."""
+    usage: dict[Role, RoleSpend] = {}
+    speakers: tuple[tuple[Role, str], ...] = (("agent", "agent"), ("user_sim", "user"))
+    for role, speaker in speakers:
+        price = record.config.prices_usd_per_mtok.get(record.config.model_for(role))
+        if price is None:
+            continue  # no price: its cost can't be worked out, so leave it unknown
+        spoken = [m for m in messages if m["role"] == speaker]
+        tokens_in = sum(m.get("tokens_in", 0) for m in spoken)
+        tokens_out = sum(m.get("tokens_out", 0) for m in spoken)
+        usage[role] = RoleSpend(tokens_in=tokens_in, tokens_out=tokens_out, cost_usd=price.cost(tokens_in, tokens_out))
+    return usage
 
 
 def _longest_question_run(replies: list[dict[str, Any]], questions: list[int]) -> int:

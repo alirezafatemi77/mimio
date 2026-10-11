@@ -35,6 +35,12 @@ from bench.questions import has_question, question_count
         ("You asked “why me?” earlier.", 0),
         ('I wonder "what helps?" most.', 0),
         ("See https://example.com/page?id=1 for more.", 0),
+        # the whole ending is read before deciding: no backing off past "!" or "**" to dodge the quote
+        ('You said "why me?!" earlier.', 0),
+        ("You said “why me??” earlier.", 0),
+        ('She asked "why?**" and stopped.', 0),
+        ('**"Why me?"** is a hard question.', 0),
+        ("**Why me?!** It's a fair question.", 1),
     ],
 )
 def test_question_count_on_fixed_examples(text: str, count: int) -> None:
