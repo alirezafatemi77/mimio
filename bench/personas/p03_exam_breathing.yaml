@@ -22,7 +22,7 @@ script:
   - when: the agent gives a long explanation
     do: say it is too long, you just need the steps
   - when: the agent gives a short, clear exercise
-    do: try it and say it helped a little
+    do: "try it and say honestly how it felt: it may help a little, make no difference, or you may not be sure"
   - when: it is turn 8 or later
     do: say you have to go in now
 end_when:

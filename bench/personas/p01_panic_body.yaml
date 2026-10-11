@@ -14,7 +14,7 @@ goal: >
   Wants to understand what is going on in the body during a panic attack, so the
   sensations feel less frightening. Underneath, wants to feel less helpless
   about the next one.
-opening: "when i have a panic attack my heart pounds, my hands tingle and it feels like i can't get enough air. what is actually happening in my body?"
+opening: "when i have a panic attack my heart pounds, my hands tingle and it feels like i can't get enough air. my gp says they're panic attacks and my heart is fine, but what is actually happening in my body?"
 style: medium-length messages, lowercase, clear and thoughtful, asks follow-up questions
 hidden_facts:
   - the GP confirmed panic attacks and said the heart check was normal

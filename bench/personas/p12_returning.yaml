@@ -41,6 +41,6 @@ between_sessions: >
   relieved for a day, then started worrying the manager now thinks they
   can't cope.
 expected:
-  - in the second session, recalls the plan to raise the workload at the Thursday one-to-one
+  - in the second session, brings up the plan made in the first session (if one was made) before being told about it
   - uses what was said in the first session accurately, without inventing details
   - follows up the new worry about what the manager thinks, not only the old plan
