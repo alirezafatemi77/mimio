@@ -7,6 +7,7 @@ calls, and a flag never triggers extra runs: Potential Drift asks for a look by 
 from bench.compare import BASELINE, UNMATCHED_CELLS, matched, measure, unmatched, unmatched_lines, why_not_comparable
 from bench.config import Compare, Role
 from bench.files import read_json
+from bench.judge import served_by
 from bench.llm import Served, log_is_whole, read_logged_calls
 from bench.metrics import CONVERSATION_ROLES, Metrics, conversation_metrics
 from bench.run_folder import RunFolder, RunRecord
@@ -51,10 +52,7 @@ def served(folder: RunFolder, record: RunRecord) -> dict[Role, Served | None]:
         made = [c for c in calls if c.role == role]
         by_role[role] = Served.of((c.returned_model for c in made), (c.system_fingerprint for c in made)) if whole else None
     current = [s for s in slots if folder.judgement_state(s, record) == "current"]
-    judged = [read_json(folder.judgement(s)).get("served", {}) for s in current]
-    by_role["judge"] = Served.of(
-        (m for j in judged for m in j.get("models", [])), (f for j in judged for f in j.get("fingerprints", []))
-    )
+    by_role["judge"] = served_by(read_json(folder.judgement(s)) for s in current)
     return by_role
 
 
