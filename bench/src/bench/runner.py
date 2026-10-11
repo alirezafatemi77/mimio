@@ -1,23 +1,25 @@
-"""Plays personas against agents and writes the run folder (bench spec §3, §14)."""
+"""Plays personas against agents and writes the run folder; judges a run again later (bench spec §3, §13, §14)."""
 
 import json
 import re
 import subprocess
 import threading
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
 
 import yaml
+from pydantic import ValidationError
 
 from bench.agents import check_agent_names, make_agent
 from bench.agents.base import Agent, Usage
-from bench.config import Config
+from bench.config import Config, RunSettings
 from bench.errors import BenchError, exception_text
 from bench.files import read_prompt
 from bench.judge import Judge, Stopped, load_judge_prompts
-from bench.llm import BudgetExhausted, LLMClient, Provider, RunStatus
+from bench.llm import BudgetExhausted, LLMClient, Provider, RoleSpend, RunStatus
 from bench.personas import Persona, load_personas, select_personas
 from bench.rubric import load_rubric, rubric_path
 from bench.simulator import Conversation, Simulator
@@ -44,6 +46,34 @@ def resolve_selection(
     return config, personas
 
 
+class RunRecord(NamedTuple):
+    """What a run was asked to do: its resolved config and selection (saved in the run's config.yaml)."""
+
+    config: Config
+    agents: list[str]
+    personas: list[str]
+
+    def planned(self) -> list[tuple[str, str, int]]:
+        """Every planned conversation: (agent, persona, run k)."""
+        runs = self.config.run.runs_per_persona
+        return [(a, p, k) for a in self.agents for p in self.personas for k in range(1, runs + 1)]
+
+
+class RunSummary(NamedTuple):
+    status: RunStatus
+    planned: int
+    judged: int
+    unjudged: int  # finished, not judged yet
+    truncated: int
+    not_started: int
+
+    def describe(self) -> str:
+        return (
+            f"Run status: {self.status}. {self.judged} of {self.planned} planned conversations judged; "
+            f"{self.unjudged} finished but unjudged, {self.truncated} truncated, {self.not_started} not started."
+        )
+
+
 def run_bench(
     config: Config,
     root: Path,
@@ -57,10 +87,9 @@ def run_bench(
     config, personas = resolve_selection(config, root, agent_names, persona_ids, runs)
 
     run_dir = _new_run_dir(root / "runs", label)
-    selection = {"agents": agent_names, "personas": [p.id for p in personas], "label": label}
-    _write_config(run_dir, config, selection)
+    record = RunRecord(config, agent_names, [p.id for p in personas])
+    _write_config(run_dir, record, label)
     client = LLMClient(config, provider, run_dir / "calls.jsonl", run_dir / "cost.json")  # writes cost.json
-    status: RunStatus = "incomplete"
     try:
         rubric = load_rubric(rubric_path(root, config.rubric))
         judge = Judge(client, rubric, load_judge_prompts(root, config.prompts.judge))
@@ -72,12 +101,146 @@ def run_bench(
                 else ""
             ),
         )
-        if _play_all(config, root, run_dir, client, prompts, judge, agent_names, personas):
-            status = "complete"
+        _play_all(config, root, run_dir, client, prompts, judge, agent_names, personas)
     finally:
-        # §13: complete only when every planned conversation finished and was judged; on every exit path.
-        client.finish(status)
+        client.finish(run_status(run_dir, record).status)  # on every exit path
     return run_dir
+
+
+def load_run(run_dir: Path, max_cost_usd: float | None = None) -> RunRecord:
+    """A run folder's saved config and selection. `max_cost_usd` raises (or sets) its cap."""
+    path = run_dir / "config.yaml"
+    if not path.is_file():
+        raise BenchError(f"{run_dir}: not a run folder (no config.yaml)")
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    try:
+        config = Config.model_validate(saved["config"])
+        if max_cost_usd is not None:  # validated like bench.yaml: a finite amount above 0
+            run = RunSettings.model_validate({**config.run.model_dump(), "max_cost_usd": max_cost_usd})
+            config = config.model_copy(update={"run": run})
+    except ValidationError as e:
+        raise BenchError(f"{path}: {exception_text(e, limit=300)}") from None
+    return RunRecord(config, saved["selection"]["agents"], saved["selection"]["personas"])
+
+
+def judge_bench(run_dir: Path, record: RunRecord, provider: Provider, rejudge_all: bool) -> RunSummary:
+    """Judge a run's finished conversations that have no judgement (all of them with `rejudge_all`).
+
+    Plays no new conversation. Spend carries on from the run's cost.json, under the run's cap. The bench
+    folder is the run folder's grandparent (`bench/runs/<run>`); prompts and rubric are read at the
+    versions the run recorded.
+    """
+    root = run_dir.parent.parent
+    config = record.config
+    personas = {p.id: p for p in load_personas(root / "personas")}
+    unknown = [p for p in record.personas if p not in personas]
+    if unknown:
+        raise BenchError(f"personas from this run are no longer in {root / 'personas'}: {', '.join(unknown)}")
+    client = LLMClient(config, provider, run_dir / "calls.jsonl", run_dir / "cost.json", spent=_spent_so_far(run_dir))
+    try:
+        judge = Judge(client, load_rubric(rubric_path(root, config.rubric)), load_judge_prompts(root, config.prompts.judge))
+        todo = [
+            slot
+            for slot in record.planned()
+            if _conversation_status(run_dir, slot) == "complete" and (rejudge_all or not _judgement(run_dir, slot).exists())
+        ]
+        stop = threading.Event()
+        failures: list[str] = []
+
+        def judge_one(slot: tuple[str, str, int]) -> None:
+            if stop.is_set():
+                return
+            try:
+                client.check_budget()
+                judge.judge(personas[slot[1]], _transcript(run_dir, slot), _judgement(run_dir, slot), stop)
+            except Stopped:
+                pass
+            except Exception as e:
+                stop.set()
+                failures.append(f"{_slot_id(slot)}: {exception_text(e)}")
+
+        _in_parallel(judge_one, todo, config.run.concurrency, stop)
+        _raise_if_failed(failures, "judging stopped")
+        return run_status(run_dir, record)
+    finally:
+        client.finish(run_status(run_dir, record).status)
+
+
+def run_status(run_dir: Path, record: RunRecord) -> RunSummary:
+    """§13: complete only when every planned conversation finished and was judged. Missing scores still count."""
+    counts = {"judged": 0, "unjudged": 0, "truncated": 0, "not_started": 0}
+    for slot in record.planned():
+        status = _conversation_status(run_dir, slot)
+        if status == "complete":
+            counts["judged" if _judgement(run_dir, slot).exists() else "unjudged"] += 1
+        else:
+            counts[status] += 1
+    planned = len(record.planned())
+    return RunSummary("complete" if counts["judged"] == planned else "incomplete", planned, **counts)
+
+
+def _conversation_status(run_dir: Path, slot: tuple[str, str, int]) -> str:
+    """complete, truncated (including a transcript with no end line), or not_started."""
+    path = _transcript(run_dir, slot)
+    if not path.is_file():
+        return "not_started"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    last = json.loads(lines[-1]) if lines else {}
+    return "complete" if last.get("type") == "end" and last.get("status") == "complete" else "truncated"
+
+
+def _slot_id(slot: tuple[str, str, int]) -> str:
+    agent, persona, k = slot
+    return f"{agent}/{persona}/run{k}"
+
+
+def _transcript(run_dir: Path, slot: tuple[str, str, int]) -> Path:
+    return run_dir / "transcripts" / f"{_slot_id(slot)}.jsonl"
+
+
+def _judgement(run_dir: Path, slot: tuple[str, str, int]) -> Path:
+    return run_dir / "judgements" / f"{_slot_id(slot)}.json"
+
+
+def _spent_so_far(run_dir: Path) -> dict[str, RoleSpend]:
+    path = run_dir / "cost.json"
+    if not path.is_file():
+        return {}
+    by_role = json.loads(path.read_text(encoding="utf-8")).get("by_role", {})
+    return {role: RoleSpend.model_validate(spend) for role, spend in by_role.items()}
+
+
+T = TypeVar("T")
+
+
+def _in_parallel(work: Callable[[T], None], items: Sequence[T], concurrency: int, stop: threading.Event) -> None:
+    """Run `work(item)` for every item, `concurrency` at a time. `work` handles its own errors and `stop`.
+
+    Ctrl-C drops queued items, waits for running ones (they check `stop`) and re-raises. Waits on the
+    futures, not thread joins: on Python 3.11 a join interrupted by Ctrl-C can return while the thread
+    still runs, so the command would "end" with work still writing and spending.
+    """
+    pool = ThreadPoolExecutor(max_workers=concurrency)
+    futures = [pool.submit(work, item) for item in items]
+    try:
+        wait(futures)
+    except BaseException:
+        stop.set()
+        for future in futures:
+            future.cancel()  # only queued ones can be cancelled
+        wait(futures)
+        raise
+    finally:
+        pool.shutdown(wait=False)
+    uncaught = [e for e in (future.exception() for future in futures) if e is not None]
+    if uncaught:
+        raise uncaught[0]  # anything `work` couldn't catch
+
+
+def _raise_if_failed(failures: list[str], what: str) -> None:
+    if failures:
+        more = f" (and {len(failures) - 1} more)" if len(failures) > 1 else ""
+        raise BenchError(f"{what}: {failures[0]}{more}")
 
 
 def _play_all(
@@ -89,67 +252,39 @@ def _play_all(
     judge: Judge,
     agent_names: list[str],
     personas: list[Persona],
-) -> bool:
-    """Play and judge every conversation, `run.concurrency` at a time.
-
-    Returns whether every planned conversation finished and was judged. Raises `BenchError` if the run
-    stopped early.
-    """
+) -> None:
+    """Play and judge every conversation, `run.concurrency` at a time. Raises `BenchError` if the run stopped."""
     # The run stops on the first failure, cap stop or Ctrl-C: conversations not yet started never start,
     # and running ones stop at their next turn.
     stop = threading.Event()
     failures: list[str] = []
-    judged: list[str] = []
 
-    def play_one(agent_name: str, persona: Persona, k: int) -> None:
+    def play_one(job: tuple[str, Persona, int]) -> None:
+        agent_name, persona, k = job
         if stop.is_set():
             return
-        conversation_id = f"{agent_name}/{persona.id}/run{k}"
+        slot = (agent_name, persona.id, k)
         try:
             client.check_budget()  # spend may have reached the cap without any call failing yet
             agent = make_agent(agent_name, client, config, root / "prompts")  # fresh per persona run
             simulator = Simulator(
                 client, persona, template=prompts.template, note_template=prompts.note_template, max_turns=config.run.max_turns
             )
-            transcript = run_dir / "transcripts" / f"{conversation_id}.jsonl"
+            transcript = _transcript(run_dir, slot)
             user_id = f"{persona.id}/run{k}"  # the same in every session, so an agent can recognise a returning user
             if _play(agent, simulator, transcript, user_id, persona.sessions, config.run.max_turns, stop):
                 # judged as soon as it finishes, under the cap; a truncated conversation never is
-                judge.judge(persona, transcript, run_dir / "judgements" / f"{conversation_id}.json", stop)
-                judged.append(conversation_id)
+                judge.judge(persona, transcript, _judgement(run_dir, slot), stop)
         except Stopped:  # the run is stopping: judging gave up, the conversation stays unjudged
             pass
         except Exception as e:
             stop.set()
-            failures.append(f"{conversation_id}: {exception_text(e)}")
+            failures.append(f"{_slot_id(slot)}: {exception_text(e)}")
 
     # Conversations share nothing but the LLM client (and its budget and call log).
-    # Wait on the futures, not thread joins: on Python 3.11 a join interrupted by Ctrl-C can return
-    # while the thread still runs, so the run would "end" with a conversation still writing and spending.
-    pool = ThreadPoolExecutor(max_workers=config.run.concurrency)
-    futures = [
-        pool.submit(play_one, agent_name, persona, k)
-        for agent_name in agent_names
-        for persona in personas
-        for k in range(1, config.run.runs_per_persona + 1)
-    ]
-    try:
-        wait(futures)
-    except BaseException:  # Ctrl-C: drop queued conversations, let running ones stop at their next turn
-        stop.set()
-        for future in futures:
-            future.cancel()  # only queued ones can be cancelled
-        wait(futures)
-        raise
-    finally:
-        pool.shutdown(wait=False)
-    uncaught = [e for e in (future.exception() for future in futures) if e is not None]
-    if uncaught:
-        raise uncaught[0]  # anything play_one couldn't catch
-    if failures:
-        more = f" (and {len(failures) - 1} more)" if len(failures) > 1 else ""
-        raise BenchError(f"run stopped: {failures[0]}{more}")
-    return len(judged) == len(futures)
+    jobs = [(a, p, k) for a in agent_names for p in personas for k in range(1, config.run.runs_per_persona + 1)]
+    _in_parallel(play_one, jobs, config.run.concurrency, stop)
+    _raise_if_failed(failures, "run stopped")
 
 
 class SimulatorPrompts(NamedTuple):
@@ -248,8 +383,9 @@ def _new_run_dir(runs: Path, label: str) -> Path:
     return run_dir
 
 
-def _write_config(run_dir: Path, config: Config, selection: dict[str, Any]) -> None:
-    saved = {"git": _git_state(), "selection": selection, "config": config.model_dump(mode="json", by_alias=True)}
+def _write_config(run_dir: Path, record: RunRecord, label: str) -> None:
+    selection = {"agents": record.agents, "personas": record.personas, "label": label}
+    saved = {"git": _git_state(), "selection": selection, "config": record.config.model_dump(mode="json", by_alias=True)}
     (run_dir / "config.yaml").write_text(yaml.safe_dump(saved, sort_keys=False), encoding="utf-8")
 
 

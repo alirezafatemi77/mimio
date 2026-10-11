@@ -1,6 +1,6 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v11 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v11 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3) and the judge (T7). All decisions are listed in §19.
+**Status:** v12 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v12 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3), the judge (T7) and `bench judge` (T8). All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
@@ -455,7 +455,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | `bench run --agents baseline,core_v1 --targets C1,C3,C10,C11 --label core-v1` | A comparison run: both agents in the same run, labelled per §11 |
 | `bench run ... --dry-run` | Prints call counts and the estimated cost; no API calls |
 | `bench run --personas p04,p07 --runs 1` | A quick partial run, for development only. Not comparable (§11.1) |
-| `bench judge <run_dir> [--all]` | Judges finished but unjudged conversations. `--all` re-judges everything, e.g. after a rubric change, with no new conversations |
+| `bench judge <run_dir> [--all] [--max-cost-usd X]` | Judges finished but unjudged conversations. `--all` re-judges everything, e.g. after a rubric change, with no new conversations. `--max-cost-usd` raises the run's cap for this command |
 | `bench report <run_dir> [--targets ...] [--drift <reference_dir>]` | Rebuilds the report, optionally with a drift check against the reference run |
 | `bench validate <run_dir>` | Picks the validation set and runs the reproducibility and second-judge checks; writes blank scoring sheets |
 | `bench validate <run_dir> --agreement` | Reads the filled scoring sheets and writes the agreement report |
@@ -645,6 +645,12 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **When:** in the same worker, right after a conversation finishes, under the cap. Judging checks the run's stop flag before every call: if the cap, another failure or Ctrl-C stops the run, judging gives up and no judgement file is written; `bench judge` (T8) can judge it later. A run is now `complete` when every planned conversation finished and was judged (§13).
 - **Anchors:** every item needs anchors at both ends of the scale (1 and 5). `sim_fidelity` uses §10.2's question word for word.
 - **Dry run:** includes judge calls (one per applicable item, plus expected lines and fidelity). Judge calls, tokens and cost count one parse retry per call, so that row is an upper bound and loose on purpose (§13).
+
+**Made (2026-10-11, v12, while building T8)**
+- **`bench judge`:** reads the run's saved `config.yaml` (models, versions, cap, selection). The bench folder is the run folder's grandparent (`bench/runs/<run>`); prompts and rubric are read at the versions the run recorded, so versioned files must stay unchanged. Plays no new conversation (§15).
+- **Its cap:** the run's own cap, applied to the run's total spend: the client starts from the totals in `cost.json`, and new calls are added to them. `--max-cost-usd` raises the cap for this command, validated like `bench.yaml` (§13).
+- **Run status from the files:** `run` and `judge` both work it out from the run folder: every planned conversation (agents × personas × runs from `config.yaml`) needs a complete transcript and a judgement. A truncated transcript, a missing one, or a transcript with no end line counts against it; missing scores don't. `bench judge` prints the counts (§13).
+- **One parallel helper:** `run` and `judge` share the thread pool, stop flag and Ctrl-C handling.
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.

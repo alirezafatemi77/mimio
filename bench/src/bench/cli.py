@@ -9,7 +9,7 @@ from bench.config import load_config
 from bench.dry_run import dry_run_report
 from bench.errors import BenchError
 from bench.llm import Provider, real_provider
-from bench.runner import resolve_selection, run_bench
+from bench.runner import judge_bench, load_run, resolve_selection, run_bench
 
 
 def main(argv: list[str] | None = None, provider: Provider | None = None) -> int:
@@ -27,9 +27,18 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     commands.add_parser(
         "check-models", parents=[shared], help="confirm the configured models exist, have prices and answer"
     )
+    judge = commands.add_parser("judge", help="judge a run's finished, unjudged conversations")
+    judge.add_argument("run_dir", type=Path)
+    judge.add_argument("--all", action="store_true", dest="rejudge_all", help="re-judge every finished conversation")
+    judge.add_argument("--max-cost-usd", type=float, help="raise the run's spending cap for this command")
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "judge":
+            record = load_run(args.run_dir, args.max_cost_usd)
+            summary = judge_bench(args.run_dir, record, provider or real_provider(record.config), args.rejudge_all)
+            print(summary.describe())
+            return 0
         config = load_config(args.config)
         root = args.config.parent
         if args.command == "run":

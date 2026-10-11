@@ -90,14 +90,23 @@ class LLMClient:
     """
 
     def __init__(
-        self, config: Config, provider: Provider, calls_log: Path | None, cost_file: Path | None = None
+        self,
+        config: Config,
+        provider: Provider,
+        calls_log: Path | None,
+        cost_file: Path | None = None,
+        spent: Mapping[str, RoleSpend] | None = None,
     ) -> None:
+        """`spent` carries on from an earlier command's totals (e.g. `bench judge` after `bench run`)."""
         self._config = config
         self._provider = provider
         self._calls_log = calls_log
         self._cost_file = cost_file
         self._lock = threading.Lock()
         self._by_role: dict[Role, RoleSpend] = {role: RoleSpend() for role in ROLES}
+        for role in ROLES:
+            if spent and role in spent:
+                self._by_role[role] = spent[role].model_copy()
         self._status: RunStatus = "running"
         with self._lock:
             self._write_cost()
