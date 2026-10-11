@@ -11,15 +11,16 @@ import yaml
 
 from bench.agents import check_agent_names, make_agent
 from bench.agents.base import Agent, Usage
-from bench.config import Config, load_config
+from bench.config import Config
 from bench.errors import BenchError
-from bench.llm import LLMClient, Provider
+from bench.llm import BudgetExhausted, LLMClient, Provider
 from bench.personas import load_personas, select_personas
 from bench.simulator import Conversation, Simulator
 
 
 def run_bench(
-    config_path: Path,
+    config: Config,
+    root: Path,
     agent_names: list[str],
     persona_ids: list[str] | None,
     runs: int | None,
@@ -27,13 +28,14 @@ def run_bench(
     provider: Provider,
 ) -> Path:
     """Play every selected persona x run x agent, one conversation at a time. Returns the run folder."""
-    root = config_path.parent
-    config = load_config(config_path)
     if runs is not None:
         if runs < 1:
             raise BenchError("--runs must be at least 1")
         config = config.model_copy(update={"run": config.run.model_copy(update={"runs_per_persona": runs})})
     check_agent_names(agent_names)
+    unpriced = config.unpriced_models()
+    if unpriced:
+        raise BenchError(f"no price in prices_usd_per_mtok for: {', '.join(unpriced)}")
     personas = load_personas(root / "personas")
     if persona_ids:
         personas = select_personas(personas, persona_ids)
@@ -83,9 +85,14 @@ def _play(
                 reply = agent.respond(sim.text)
                 write(_message(turn, "agent", reply.reply, reply.usage, reply.meta))
                 conversation.append(("agent", reply.reply))
-        except Exception as e:  # any provider or agent failure: keep what happened, stop the run
-            write({"type": "end", "status": "truncated", "ended_by": "error", "error": f"{type(e).__name__}: {e}"})
-            raise BenchError(f"{conversation_id}: stopped by an error: {type(e).__name__}: {e}") from e
+        except Exception as e:  # the cap, or any provider or agent failure: keep what happened, stop the run
+            end: dict[str, Any] = {"type": "end", "status": "truncated"}
+            if isinstance(e, BudgetExhausted):
+                end["ended_by"] = "cap"
+            else:
+                end.update(ended_by="error", error=f"{type(e).__name__}: {e}"[:200])
+            write(end)
+            raise BenchError(f"{conversation_id}: stopped: {type(e).__name__}: {e}") from e
         write({"type": "end", "status": "complete", "ended_by": ended_by})
 
 

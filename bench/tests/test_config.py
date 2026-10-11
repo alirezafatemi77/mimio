@@ -30,3 +30,17 @@ def test_unknown_key_is_rejected_naming_file_and_field(tmp_path: Path) -> None:
 
     assert "bench.yaml" in str(err.value)
     assert "run.max_turn" in str(err.value)
+
+
+@pytest.mark.parametrize("cap", [float("inf"), float("nan"), 0, -1])
+def test_a_spending_cap_must_be_a_real_positive_amount(tmp_path: Path, cap: float) -> None:
+    # An infinite cap would count as "set" but mean no cap at all.
+    data = yaml.safe_load(BENCH_YAML.read_text())
+    data["run"]["max_cost_usd"] = cap
+    path = tmp_path / "bench.yaml"
+    path.write_text(yaml.safe_dump(data))
+
+    with pytest.raises(ConfigError) as err:
+        load_config(path)
+
+    assert "run.max_cost_usd" in str(err.value)
