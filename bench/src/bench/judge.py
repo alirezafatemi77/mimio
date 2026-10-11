@@ -7,7 +7,7 @@ judgement records each session's turn range so cited turns can be mapped back.
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
 
@@ -70,6 +70,12 @@ def judge_factory(
     rubric = load_rubric(rubric_path(root, rubric_version))
     prompts = load_judge_prompts(root, prompts_version)
     return lambda client: Judge(client, rubric, prompts, stamp, role)
+
+
+def served_by(judgements: Iterable[dict[str, Any]]) -> Served:
+    """The model IDs and fingerprints that served some judgements, from what each recorded (`served`)."""
+    served = [judgement.get("served", {}) for judgement in judgements]
+    return Served.of((m for s in served for m in s.get("models", [])), (f for s in served for f in s.get("fingerprints", [])))
 
 
 class _ItemReply(BaseModel):

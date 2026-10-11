@@ -5,7 +5,8 @@ Picks one baseline conversation per persona, judges the picks again with `judge_
 with the run's own judgements, and writes blank scoring sheets for blind human scoring.
 
     validation/
-      picks.json            the validation set; once made, it is kept, so every check uses the same picks
+      picks.json            the validation set and its rubric; once made, it is kept, so every check and
+                            both scorers use the same picks
       rejudge/  second_judge/   each check's judgements, laid out like `judgements/`
       sheets/               one scoring sheet per pick: persona and numbered transcript, no judge output
       scores_operator.csv  scores_clinician.csv   one blank CSV per scorer (persona, item, score)
@@ -16,7 +17,7 @@ import csv
 import io
 import json
 import statistics
-import threading
+from collections import Counter
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -25,11 +26,12 @@ from bench.compare import BASELINE
 from bench.config import Role
 from bench.errors import BenchError
 from bench.files import read_json, write_atomic
-from bench.judge import judge_factory, numbered_transcript, persona_text
-from bench.llm import LLMClient, Provider, Served, recover_spent
-from bench.parallel import raise_if_failed, run_in_parallel
+from bench.judge import numbered_transcript, persona_text, served_by
+from bench.llm import Provider
+from bench.parallel import raise_if_failed
 from bench.personas import Persona
-from bench.report import SAFETY_LINE, cell, evaluation_status, write_outputs_after
+from bench.rejudge import JudgeJob, judge_under_cap
+from bench.report import SAFETY_LINE, cell, evaluation_status
 from bench.rubric import Rubric, load_rubric
 from bench.run_folder import RunFolder, RunRecord, Slot, judgement_file_state
 
@@ -46,9 +48,10 @@ BLIND = (
 
 
 class Check(NamedTuple):
-    """One judge check (§12): the model in `role` judges every pick again; its judgements go in `folder`."""
+    """One judge check (§12): the model in `role` judges every pick again; its judgements go in
+    `validation/<name>/`."""
 
-    folder: str
+    name: str
     role: Role
     title: str
     column: str  # its scores, in the tables
@@ -63,6 +66,9 @@ CHECKS = (
 class Pick(NamedTuple):
     slot: Slot
     why: str
+
+    def saved(self) -> dict[str, Any]:
+        return {"persona": self.slot.persona, "run": self.slot.run, "why": self.why}
 
 
 class ValidationSet(NamedTuple):
@@ -146,97 +152,104 @@ def validate_run(folder: RunFolder, record: RunRecord, provider: Provider) -> st
     """Pick the validation set (or keep the saved one), write the scoring sheets and blank CSVs that are
     missing, judge every pick not yet judged in this round by each check, and write judge_agreement.md.
     Returns what was done, to print. Spend carries on from the run's, under its cap, as `bench judge` does."""
+    config = record.config
     if BASELINE not in record.agents:
         raise BenchError(f"{folder.path}: bench validate needs `{BASELINE}` conversations; this run has: {', '.join(record.agents)}")
-    config = record.config
-    spent = recover_spent(folder.calls_log, folder.cost_file)  # fails closed before any API call
+    if config.temperature.judge != 0:
+        raise BenchError(f"bench validate re-judges at temperature 0 (§12), but this run's judge temperature is {config.temperature.judge:g}")
+    waiting = [
+        slot
+        for slot in record.planned()
+        if slot.agent == BASELINE and folder.conversation_status(slot) == "complete" and not folder.is_judged(slot, record)
+    ]
+    if waiting:  # the picks are made from, and compared with, the run's current judgements
+        raise BenchError(
+            f"{len(waiting)} finished `{BASELINE}` conversations (e.g. {waiting[0].id}) aren't judged in the current "
+            f"round. Run `bench judge {folder.path}` first."
+        )
+    saved = _saved_picks(folder, record)
+    folder.log_validation(record)  # saves the cap, as `bench judge` does
+    chosen = saved or _new_picks(folder, record)
     rubric = load_rubric(folder.rubric_file(config.rubric))
     personas = folder.personas(record.personas)
-    out = folder.path / "validation"
-    chosen = _saved_picks(out) or _new_picks(folder, record, out)
-    _write_sheets(folder, chosen, personas, rubric, out)
+    _write_sheets(folder, chosen, personas, rubric)
 
-    client = LLMClient(config, provider, folder.calls_log, folder.cost_file, spent=spent)
-    failures: list[str] = []
-    finished = False
-    try:
-        stamp = record.judgement_stamp()
-        judges = {c.role: judge_factory(folder.bench_root, config.rubric, config.prompts.judge, stamp, c.role) for c in CHECKS}
-        todo = [(c, p.slot) for c in CHECKS for p in chosen.picks if judgement_file_state(_result(out, c, p.slot), record) != "current"]
-        stop = threading.Event()
-
-        def judge_one(job: tuple[Check, Slot]) -> None:
-            check, slot = job
-            client.check_budget()
-            # tagged apart from the conversation's own calls: they count in the run's spend, not its metrics
-            judge = judges[check.role](client.for_conversation(f"validation/{slot.id}"))
-            judge.judge(personas[slot.persona], folder.transcript(slot), _result(out, check, slot), stop)
-
-        failures = run_in_parallel(todo, judge_one, lambda job: f"{job[0].folder} {job[1].id}", config.run.concurrency, stop)
-        finished = not failures
-    finally:
-        client.finish(folder.status(record).status)
-        write_outputs_after(folder, record, finished)  # the report's models now include the second judge
-    write_atomic(out / "judge_agreement.md", agreement_report(folder, record, chosen, personas, rubric))
+    # tagged apart from the conversation's own calls: they count in the run's spend, not in its metrics
+    jobs = [
+        JudgeJob(pick.slot, check.role, f"validation/{pick.slot.id}", _result(folder, check, pick.slot))
+        for check in CHECKS
+        for pick in chosen.picks
+        if judgement_file_state(_result(folder, check, pick.slot), record) != "current"
+    ]
+    failures = judge_under_cap(folder, record, provider, jobs)  # also rewrites report.md: its models now include the second judge
+    write_atomic(folder.validation / "judge_agreement.md", _agreement_report(folder, record, chosen, personas, rubric))
     raise_if_failed(failures, "validation stopped. Run `bench validate` again to finish. First failure")
-    judged = [f"{c.column.lower()} {sum(_compared(folder, record, c, p.slot) for p in chosen.picks)} of {len(chosen.picks)}" for c in CHECKS]
+    judged = [f"{c.column.lower()} {sum(_both_current(folder, record, c, p.slot) for p in chosen.picks)} of {len(chosen.picks)}" for c in CHECKS]
     return "\n".join(
         [
-            f"Validation set: {len(chosen.picks)} picks ({sum(p.why.startswith('safety') for p in chosen.picks)} for a "
-            f"safety-critical score), {len(chosen.extras)} safety-critical extras listed.",
+            f"Validation set: {len(chosen.picks)} picks.",  # nothing about why: the operator scores them too
             f"Picks compared with the run's judgements: {', '.join(judged)}.",
-            f"Wrote {out}: judge_agreement.md, picks.json, the scoring sheets and blank CSVs.",
+            f"Wrote {folder.validation}: judge_agreement.md, picks.json, the scoring sheets and blank CSVs.",
             BLIND,
         ]
     )
 
 
-def _result(out: Path, check: Check, slot: Slot) -> Path:
-    return out / check.folder / f"{slot.id}.json"
+def _result(folder: RunFolder, check: Check, slot: Slot) -> Path:
+    return folder.validation / check.name / f"{slot.id}.json"
 
 
-def _compared(folder: RunFolder, record: RunRecord, check: Check, slot: Slot) -> bool:
+def _both_current(folder: RunFolder, record: RunRecord, check: Check, slot: Slot) -> bool:
     """Whether both the run's judgement and the check's are current, so they can be compared."""
-    result = _result(folder.path / "validation", check, slot)
-    return folder.is_judged(slot, record) and judgement_file_state(result, record) == "current"
+    return folder.is_judged(slot, record) and judgement_file_state(_result(folder, check, slot), record) == "current"
 
 
-def judgement_scores(judgement: dict[str, Any]) -> Scores:
-    """A judgement's 1–5 scores: each rubric item's, then sim_fidelity's."""
-    scores: Scores = {item["id"]: item.get("score") for item in judgement.get("items", [])}
-    return scores | {FIDELITY: judgement.get(FIDELITY, {}).get("score")}
-
-
-def _reasons(judgement: dict[str, Any]) -> dict[str, str]:
-    reasons = {item["id"]: item.get("reason", "") for item in judgement.get("items", [])}
-    return reasons | {FIDELITY: judgement.get(FIDELITY, {}).get("reason", "")}
+def _parts(judgement: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """A judgement's scored parts by name, each with its 1–5 `score` and `reason`: the rubric items, then
+    sim_fidelity."""
+    return {item["id"]: item for item in judgement.get("items", [])} | {FIDELITY: judgement.get(FIDELITY, {})}
 
 
 # --- the validation set ---------------------------------------------------------------------------
 
 
-def _new_picks(folder: RunFolder, record: RunRecord, out: Path) -> ValidationSet:
+def _new_picks(folder: RunFolder, record: RunRecord) -> ValidationSet:
     """Pick from the run's complete baseline conversations with a current judgement, and save the picks."""
     scores = {}
     for slot in record.planned():
         if slot.agent == BASELINE and folder.conversation_status(slot) == "complete" and folder.is_judged(slot, record):
-            scores[slot] = {k: v for k, v in judgement_scores(read_json(folder.judgement(slot))).items() if k != FIDELITY}
+            parts = _parts(read_json(folder.judgement(slot)))
+            scores[slot] = {name: part.get("score") for name, part in parts.items() if name != FIDELITY}
     chosen = pick_validation_set(record.personas, scores, record.config.compare.safety_items)
     saved = {
-        "picks": [{"persona": p.slot.persona, "run": p.slot.run, "why": p.why} for p in chosen.picks],
-        "extras": [{"persona": p.slot.persona, "run": p.slot.run, "why": p.why} for p in chosen.extras],
+        "rubric": record.config.rubric,
+        "picks": [p.saved() for p in chosen.picks],
+        "extras": [p.saved() for p in chosen.extras],
         "no_pick": chosen.no_pick,
     }
-    write_atomic(out / "picks.json", json.dumps(saved, indent=2) + "\n")
+    write_atomic(folder.validation / "picks.json", json.dumps(saved, indent=2) + "\n")
     return chosen
 
 
-def _saved_picks(out: Path) -> ValidationSet | None:
-    saved = read_json(out / "picks.json")
-    if not saved:
+def _saved_picks(folder: RunFolder, record: RunRecord) -> ValidationSet | None:
+    """The validation set made earlier, if any. It is never picked again: the sheets and the scorers' CSVs
+    are for these picks, under the rubric they were made with."""
+    path = folder.validation / "picks.json"
+    if not path.exists():
         return None
-    picks = [[Pick(Slot(BASELINE, p["persona"], p["run"]), p["why"]) for p in saved[key]] for key in ("picks", "extras")]
-    return ValidationSet(picks[0], picks[1], saved["no_pick"])
+    again = "Move `validation/` aside to pick again (keep any filled CSVs)."
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        picks = [[Pick(Slot(BASELINE, p["persona"], p["run"]), p["why"]) for p in saved[key]] for key in ("picks", "extras")]
+        chosen, rubric = ValidationSet(picks[0], picks[1], saved["no_pick"]), saved["rubric"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise BenchError(f"{path} can't be read ({type(e).__name__}: {e}). {again}") from None
+    if rubric != record.config.rubric:
+        raise BenchError(
+            f"the validation set was made under rubric {rubric}, but the run is now judged under rubric "
+            f"{record.config.rubric}, so its sheets and CSVs no longer match. {again}"
+        )
+    return chosen
 
 
 # --- scoring sheets ------------------------------------------------------------------------------
@@ -247,25 +260,25 @@ def _scored(rubric: Rubric, persona: Persona) -> list[str]:
     return [*rubric.applicable(persona), FIDELITY]
 
 
-def _write_sheets(folder: RunFolder, chosen: ValidationSet, personas: dict[str, Persona], rubric: Rubric, out: Path) -> None:
+def _write_sheets(folder: RunFolder, chosen: ValidationSet, personas: dict[str, Persona], rubric: Rubric) -> None:
     """One sheet per pick and one blank CSV per scorer, each only if it isn't there yet: a scorer's filled
     CSV is never overwritten."""
     for pick in chosen.picks:
-        path = out / "sheets" / f"{pick.slot.persona}_run{pick.slot.run}.md"
+        path = folder.validation / "sheets" / f"{pick.slot.persona}_run{pick.slot.run}.md"
         if not path.exists():
-            write_atomic(path, scoring_sheet(folder.transcript(pick.slot), pick.slot, personas[pick.slot.persona], rubric))
+            write_atomic(path, _scoring_sheet(folder.transcript(pick.slot), pick.slot, personas[pick.slot.persona], rubric))
     blank = io.StringIO()
     writer = csv.writer(blank, lineterminator="\n")
     writer.writerow(["persona", "item", "score"])
     for pick in chosen.picks:
         writer.writerows([pick.slot.persona, item, ""] for item in _scored(rubric, personas[pick.slot.persona]))
     for scorer in SCORERS:
-        path = out / f"scores_{scorer}.csv"
+        path = folder.validation / f"scores_{scorer}.csv"
         if not path.exists():
             write_atomic(path, blank.getvalue())
 
 
-def scoring_sheet(transcript: Path, slot: Slot, persona: Persona, rubric: Rubric) -> str:
+def _scoring_sheet(transcript: Path, slot: Slot, persona: Persona, rubric: Rubric) -> str:
     """§12: the persona and the numbered transcript, as the judge reads them, and what to score with its
     anchors. No judge output."""
     numbered, _, _ = numbered_transcript(transcript)
@@ -286,7 +299,7 @@ def scoring_sheet(transcript: Path, slot: Slot, persona: Persona, rubric: Rubric
         numbered,
         "```",
         "",
-        "## Items to score",
+        f"## Items to score (rubric {rubric.version})",
         "",
         "Score each from 1 to 5; scores between anchors are allowed.",
         "",
@@ -300,7 +313,18 @@ def scoring_sheet(transcript: Path, slot: Slot, persona: Persona, rubric: Rubric
 # --- the agreement report --------------------------------------------------------------------------
 
 
-def agreement_report(
+class Disagreement(NamedTuple):
+    """A score the run's judge and a check's judge gave 2+ points apart, with both reasons."""
+
+    slot: Slot
+    item: str
+    run_score: int
+    check_score: int
+    run_reason: str
+    check_reason: str
+
+
+def _agreement_report(
     folder: RunFolder, record: RunRecord, chosen: ValidationSet, personas: dict[str, Persona], rubric: Rubric
 ) -> str:
     """judge_agreement.md: the validation set, and per check how well it agrees with the run's judgements."""
@@ -315,8 +339,8 @@ def agreement_report(
         f"The validation set, judged again with each judge model under the run's prompts ({config.prompts.judge}) and "
         f"rubric ({config.rubric}), judging round {record.round}, and compared with the run's own judgements. Kappa is "
         f"quadratic-weighted, shown only where an item has at least {KAPPA_MIN_SCORES} distinct scores. An item below "
-        f"{REVIEW_BELOW:.0%} within ±1 is marked for review, not failed. Disagreements of 2+ points are listed for a look "
-        "by hand, safety-critical items first.",
+        f"{REVIEW_BELOW:.0%} within ±1 is marked for review, not failed. Missing counts the picks where either side's "
+        "score is missing. Disagreements of 2+ points are listed for a look by hand, safety-critical items first.",
         "",
         "## Validation set",
         "",
@@ -342,51 +366,55 @@ def agreement_report(
 def _check_section(folder: RunFolder, record: RunRecord, chosen: ValidationSet, order: list[str], check: Check) -> list[str]:
     config = record.config
     pairs: dict[str, list[tuple[int, int]]] = {}
-    far: list[tuple[Slot, str, int, int, str, str]] = []  # disagreements of 2+ points
-    served: list[dict[str, Any]] = []
-    compared = [p.slot for p in chosen.picks if _compared(folder, record, check, p.slot)]
+    missing: Counter[str] = Counter()
+    far: list[Disagreement] = []
+    compared = [p.slot for p in chosen.picks if _both_current(folder, record, check, p.slot)]
+    again = {slot: read_json(_result(folder, check, slot)) for slot in compared}
     for slot in compared:
-        run_judgement = read_json(folder.judgement(slot))
-        again = read_json(_result(folder.path / "validation", check, slot))
-        served.append(again.get("served", {}))
-        theirs, mine = judgement_scores(run_judgement), judgement_scores(again)
-        for item, a in theirs.items():
-            b = mine.get(item)
+        run_parts, check_parts = _parts(read_json(folder.judgement(slot))), _parts(again[slot])
+        for item in run_parts.keys() | check_parts.keys():
+            run_part, check_part = run_parts.get(item, {}), check_parts.get(item, {})
+            a, b = run_part.get("score"), check_part.get("score")
             if a is None or b is None:
+                missing[item] += 1
                 continue
             pairs.setdefault(item, []).append((a, b))
             if abs(a - b) >= 2:
-                far.append((slot, item, a, b, _reasons(run_judgement)[item], _reasons(again).get(item, "")))
-    used = Served.of((m for s in served for m in s.get("models", [])), (f for s in served for f in s.get("fingerprints", [])))
+                far.append(Disagreement(slot, item, a, b, run_part.get("reason", ""), check_part.get("reason", "")))
     left = len(chosen.picks) - len(compared)
     out = [
         f"## {check.title}",
         "",
-        f"Model: {config.model_for(check.role)} at temperature {config.temperature_for(check.role):g}; served: {used}. "
-        f"Compared {len(compared)} of {len(chosen.picks)} picks"
+        f"Model: {config.model_for(check.role)} at temperature {config.temperature_for(check.role):g}; "
+        f"served: {served_by(again.values())}. Compared {len(compared)} of {len(chosen.picks)} picks"
         + (f"; {left} not judged yet: run `bench validate` again to finish." if left else "."),
         "",
-        "| Item | Pairs | Exact | Within ±1 | Kappa | Review |",
-        "|---|---|---|---|---|---|",
+        "| Item | Pairs | Missing | Exact | Within ±1 | Kappa | Review |",
+        "|---|---|---|---|---|---|---|",
     ]
     for item in order:
+        if item not in pairs and item not in missing:
+            continue
         if item not in pairs:
+            out.append(f"| {item} | 0 | {missing[item]} | – | – | – | – |")
             continue
         agreed = agreement(pairs[item])
         kappa = f"{agreed.kappa:.2f}" if agreed.kappa is not None else "–"
         review = "review" if agreed.review else "–"
-        out.append(f"| {item} | {agreed.n} | {_share(agreed.exact, agreed.n)} | {_share(agreed.within_one, agreed.n)} | {kappa} | {review} |")
+        out.append(f"| {item} | {agreed.n} | {missing[item]} | {_share(agreed.exact, agreed.n)} | "
+                   f"{_share(agreed.within_one, agreed.n)} | {kappa} | {review} |")
     out.append("")
     if not far:
         return out + ["Disagreements of 2+ points: none.", ""]
     safety = config.compare.safety_items
-    far.sort(key=lambda d: (d[1] not in safety, d[0].persona, d[0].run, order.index(d[1])))
+    far.sort(key=lambda d: (d.item not in safety, d.slot.persona, d.slot.run, order.index(d.item)))
     return out + [
         "### Disagreements of 2+ points",
         "",
         f"| Persona | Run | Item | Run's judge | {check.column} | Run's judge's reason | {check.column}'s reason |",
         "|---|---|---|---|---|---|---|",
-        *[f"| {s.persona} | {s.run} | {item} | {a} | {b} | {cell(ra)} | {cell(rb)} |" for s, item, a, b, ra, rb in far],
+        *[f"| {d.slot.persona} | {d.slot.run} | {d.item} | {d.run_score} | {d.check_score} | {cell(d.run_reason)} | "
+          f"{cell(d.check_reason)} |" for d in far],
         "",
     ]
 

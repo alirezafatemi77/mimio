@@ -55,10 +55,8 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
             print(_judge(args, provider).describe())
             return 0
         if args.command == "validate":
-            folder, record = _for_calls(args)
-            provider = provider or real_provider(record.config)
-            folder.log_validation(record)
-            print(validate_run(folder, record, provider))
+            folder, record = _load_run_for_calls(args)
+            print(validate_run(folder, record, provider or real_provider(record.config)))
             return 0
         if args.command == "report":
             folder = RunFolder(args.run_dir.resolve())
@@ -107,7 +105,7 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     return 0
 
 
-def _for_calls(args: argparse.Namespace) -> tuple[RunFolder, RunRecord]:
+def _load_run_for_calls(args: argparse.Namespace) -> tuple[RunFolder, RunRecord]:
     """The run folder and record for a later command that calls models (`judge`, `validate`): refused while
     another command may be writing the run, and with `--max-cost-usd` as the run's cap."""
     folder = RunFolder(args.run_dir.resolve())
@@ -123,7 +121,7 @@ def _for_calls(args: argparse.Namespace) -> tuple[RunFolder, RunRecord]:
 
 
 def _judge(args: argparse.Namespace, provider: Provider | None) -> RunSummary:
-    folder, record = _for_calls(args)
+    folder, record = _load_run_for_calls(args)
     config = record.config
     if args.rubric and args.rubric != config.rubric:
         if not args.rejudge_all:

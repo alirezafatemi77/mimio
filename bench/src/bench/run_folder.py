@@ -3,7 +3,7 @@
     runs/<YYYY-MM-DD_HHMM>_<label>/
       config.yaml   git, selection, resolved config, and logs of later `bench judge` and `bench validate` commands
       personas/     the persona files the run used, so later judging uses exactly them
-      calls.jsonl  cost.json  transcripts/  judgements/
+      calls.jsonl  cost.json  transcripts/  judgements/  validation/
 """
 
 import json
@@ -89,6 +89,7 @@ class RunFolder:
         self.config_file = path / "config.yaml"
         self.cost_file = path / "cost.json"
         self.calls_log = path / "calls.jsonl"
+        self.validation = path / "validation"  # only after `bench validate`
 
     @classmethod
     def create(cls, runs: Path, label: str) -> "RunFolder":
