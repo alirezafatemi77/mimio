@@ -76,6 +76,10 @@ class Price(_Strict):
     in_: float = Field(alias="in", ge=0)
     out: float = Field(ge=0)
 
+    def cost(self, tokens_in: int, tokens_out: int) -> float:
+        """USD for one call (prices are USD per million tokens)."""
+        return (tokens_in * self.in_ + tokens_out * self.out) / 1_000_000
+
 
 class Config(_Strict):
     provider: ProviderSettings

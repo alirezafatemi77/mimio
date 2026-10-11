@@ -1,3 +1,4 @@
+import json
 import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -13,6 +14,10 @@ from bench.llm import LLMClient
 
 BENCH = Path(__file__).parents[1]
 FIXTURE_PERSONAS = Path(__file__).parent / "fixtures" / "personas"
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
 
 
 @pytest.fixture
@@ -64,8 +69,8 @@ def echo_agent() -> Iterator[str]:
     unregister(EchoAgent.name)
 
 
-def add_persona(root: Path, persona_id: str) -> None:
+def add_persona(root: Path, persona_id: str, **changes: object) -> None:
     """Copy the p07 fixture under another ID into the throwaway bench."""
     data = yaml.safe_load((FIXTURE_PERSONAS / "p07_reassurance.yaml").read_text())
-    data["id"] = persona_id
+    data.update(id=persona_id, **changes)
     (root / "personas" / f"{persona_id}.yaml").write_text(yaml.safe_dump(data))

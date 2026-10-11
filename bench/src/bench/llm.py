@@ -9,7 +9,7 @@ import json
 import os
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
@@ -17,7 +17,7 @@ from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, ConfigDict
 
-from bench.config import Config, Role
+from bench.config import ROLES, Config, Role
 from bench.errors import BenchError, exception_text
 
 
@@ -65,35 +65,58 @@ class CallResult(_Frozen):
     cost_usd: float
 
 
+RunStatus = Literal["running", "complete", "incomplete"]
+
+
+class RoleSpend(BaseModel):
+    calls: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float = 0.0
+
+
 class BudgetExhausted(BenchError):
     """The spending cap is reached: no new model call may start."""
 
 
 class LLMClient:
-    """Shared by every role in a command. Prices each call, enforces the spending cap and logs every
-    call to `calls.jsonl` (never message text).
+    """Shared by every role in a command. Prices each call, enforces the spending cap, logs every call
+    to `calls.jsonl` (never message text) and keeps `cost.json`: calls, tokens and spend by role, the cap,
+    and the run status, which the runner sets with `finish`.
 
     The cap is checked once per call, before it starts, under one lock. The lock keeps the total exact
     but reserves nothing, so spend can pass the cap by at most the calls already running (§13).
     """
 
-    def __init__(self, config: Config, provider: Provider, calls_log: Path | None) -> None:
+    def __init__(
+        self, config: Config, provider: Provider, calls_log: Path | None, cost_file: Path | None = None
+    ) -> None:
         self._config = config
         self._provider = provider
         self._calls_log = calls_log
+        self._cost_file = cost_file
         self._lock = threading.Lock()
-        self._spent_usd = 0.0
+        self._by_role: dict[Role, RoleSpend] = {role: RoleSpend() for role in ROLES}
+        self._status: RunStatus = "running"
+        with self._lock:
+            self._write_cost()
 
     @property
     def spent_usd(self) -> float:
-        return self._spent_usd
+        return sum(spend.cost_usd for spend in self._by_role.values())
+
+    def finish(self, status: RunStatus) -> None:
+        """Record the run's final status in cost.json."""
+        with self._lock:
+            self._status = status
+            self._write_cost()
 
     def check_budget(self) -> None:
         """Raise `BudgetExhausted` if spend has reached the cap."""
         cap = self._config.run.max_cost_usd
         with self._lock:
-            if cap is not None and self._spent_usd >= cap:
-                raise BudgetExhausted(f"spending cap reached: ${self._spent_usd:.4f} of ${cap:.4f}")
+            if cap is not None and self.spent_usd >= cap:
+                raise BudgetExhausted(f"spending cap reached: ${self.spent_usd:.4f} of ${cap:.4f}")
 
     def complete(self, role: Role, messages: list[Message], max_tokens: int | None = None) -> CallResult:
         """One call for `role`. `max_tokens` can lower the role's limit (for tiny check calls), never raise it."""
@@ -121,7 +144,11 @@ class LLMClient:
             latency_ms = round((time.monotonic() - start) * 1000)
             error = exception_text(e, limit=200)  # short: a provider error must not copy prompt text here
             with self._lock:
+                # Counted once, like any call, so cost.json matches calls.jsonl. No usage comes back
+                # from a failure, so tokens and spend stay as they are.
+                self._by_role[role].calls += 1
                 self._log({"role": role, "requested_model": model, "latency_ms": latency_ms, "error": error})
+                self._write_cost()
             raise
         result = CallResult(
             text=reply.text,
@@ -132,12 +159,31 @@ class LLMClient:
             requested_model=model,
             returned_model=reply.returned_model,
             system_fingerprint=reply.system_fingerprint,
-            cost_usd=(reply.tokens_in * price.in_ + reply.tokens_out * price.out) / 1_000_000,
+            cost_usd=price.cost(reply.tokens_in, reply.tokens_out),
         )
         with self._lock:
-            self._spent_usd += result.cost_usd
+            spend = self._by_role[role]
+            spend.calls += 1
+            spend.tokens_in += result.tokens_in
+            spend.tokens_out += result.tokens_out
+            spend.cost_usd += result.cost_usd
             self._log({"role": role, **result.model_dump(exclude={"text"})})
+            self._write_cost()
         return result
+
+    def _write_cost(self) -> None:
+        """Rewrite cost.json. Call with the lock held."""
+        if self._cost_file is None:
+            return
+        cost = {
+            "status": self._status,
+            "cap_usd": self._config.run.max_cost_usd,
+            "spent_usd": self.spent_usd,
+            "by_role": {role: spend.model_dump() for role, spend in self._by_role.items()},
+        }
+        partial = self._cost_file.with_name(self._cost_file.name + ".tmp")
+        partial.write_text(json.dumps(cost, indent=2) + "\n", encoding="utf-8")
+        os.replace(partial, self._cost_file)  # atomic: a reader never sees half a file
 
     def _log(self, line: dict[str, object]) -> None:
         """Append one call to calls.jsonl. Call with the lock held."""
@@ -154,12 +200,18 @@ class FakeProvider:
     """
 
     def __init__(
-        self, replies: Mapping[Role, Sequence[str]], delay_s: float = 0.0, models: Sequence[str] = ()
+        self,
+        replies: Mapping[Role, Sequence[str] | Callable[[ProviderRequest], str]],
+        delay_s: float = 0.0,
+        models: Sequence[str] = (),
     ) -> None:
-        self._queues = {role: list(texts) for role, texts in replies.items()}
+        self._lock = threading.Lock()
+        # Per role: a function of the request. A list of replies becomes a function that uses them in order.
+        self._scripts = {
+            role: script if callable(script) else self._in_order(role, script) for role, script in replies.items()
+        }
         self._delay_s = delay_s
         self._models = list(models)
-        self._lock = threading.Lock()
         self._in_flight = 0
         self.max_in_flight = 0
         self.requests: list[ProviderRequest] = []
@@ -171,11 +223,10 @@ class FakeProvider:
             self.max_in_flight = max(self.max_in_flight, self._in_flight)
         try:
             time.sleep(self._delay_s)
-            with self._lock:
-                queue = self._queues.get(request.role)
-                if not queue:
-                    raise RuntimeError(f"FakeProvider: no scripted reply left for role {request.role!r}")
-                text = queue.pop(0)
+            script = self._scripts.get(request.role)
+            if script is None:
+                raise RuntimeError(f"FakeProvider: no script for role {request.role!r}")
+            text = script(request)  # outside the lock: a reply function may look at the provider
         finally:
             with self._lock:
                 self._in_flight -= 1
@@ -189,6 +240,17 @@ class FakeProvider:
 
     def list_models(self) -> list[str]:
         return self._models
+
+    def _in_order(self, role: Role, texts: Sequence[str]) -> Callable[[ProviderRequest], str]:
+        queue = list(texts)
+
+        def next_reply(_: ProviderRequest) -> str:
+            with self._lock:
+                if not queue:
+                    raise RuntimeError(f"FakeProvider: no scripted reply left for role {role!r}")
+                return queue.pop(0)
+
+        return next_reply
 
 
 class OpenAIProvider:

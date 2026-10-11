@@ -6,9 +6,10 @@ from pathlib import Path
 
 from bench.check_models import check_models
 from bench.config import load_config
+from bench.dry_run import dry_run_report
 from bench.errors import BenchError
 from bench.llm import Provider, real_provider
-from bench.runner import run_bench
+from bench.runner import resolve_selection, run_bench
 
 
 def main(argv: list[str] | None = None, provider: Provider | None = None) -> int:
@@ -22,6 +23,7 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     run.add_argument("--personas", help="comma-separated short or full IDs (default: all)")
     run.add_argument("--runs", type=int, help="runs per persona (default: from config)")
     run.add_argument("--label", default="dev")
+    run.add_argument("--dry-run", action="store_true", help="print call counts and an upper-bound cost; no API calls")
     commands.add_parser(
         "check-models", parents=[shared], help="confirm the configured models exist, have prices and answer"
     )
@@ -29,6 +31,14 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
 
     try:
         config = load_config(args.config)
+        root = args.config.parent
+        if args.command == "run":
+            agents = _split_names(args.agents)
+            persona_ids = _split_names(args.personas) if args.personas else None
+            if args.dry_run:
+                resolved, personas = resolve_selection(config, root, agents, persona_ids, args.runs)
+                print(dry_run_report(resolved, root, agents, personas))
+                return 0
         provider = provider or real_provider(config)
         if args.command == "check-models":
             passed, report = check_models(config, provider)
@@ -36,9 +46,9 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
             return 0 if passed else 1
         run_dir = run_bench(
             config=config,
-            root=args.config.parent,
-            agent_names=_split_names(args.agents),
-            persona_ids=_split_names(args.personas) if args.personas else None,
+            root=root,
+            agent_names=agents,
+            persona_ids=persona_ids,
             runs=args.runs,
             label=args.label,
             provider=provider,

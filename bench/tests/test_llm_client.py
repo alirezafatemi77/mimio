@@ -100,3 +100,19 @@ def test_a_max_tokens_override_stays_within_the_role_limit(tmp_path: Path) -> No
     assert [r.max_tokens for r in provider.requests] == [8, 600]
     with pytest.raises(ValueError):
         client.complete("agent", PROMPT, max_tokens=0)
+
+
+def test_a_failed_call_is_counted_once_without_tokens_or_spend(tmp_path: Path) -> None:
+    # One call succeeds, the next fails (no reply left): 2 lines in calls.jsonl, so 2 calls in cost.json,
+    # but only the successful call's tokens and spend (a failure returns no usage).
+    log, cost_file = tmp_path / "calls.jsonl", tmp_path / "cost.json"
+    client = LLMClient(config(), FakeProvider({"agent": ["a b"]}), log, cost_file)
+
+    client.complete("agent", PROMPT)
+    with pytest.raises(RuntimeError):
+        client.complete("agent", PROMPT)
+
+    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(lines) == 2
+    agent = json.loads(cost_file.read_text())["by_role"]["agent"]
+    assert agent == {"calls": 2, "tokens_in": 3, "tokens_out": 2, "cost_usd": pytest.approx(0.000026)}
