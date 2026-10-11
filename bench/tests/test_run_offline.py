@@ -166,3 +166,22 @@ def test_each_persona_run_gets_a_fresh_agent(bench_root: Path) -> None:
     # run 2 starts from nothing: no trace of run 1 in what the agent sees
     assert [(m.role, m.content) for m in agent_calls[1].messages[1:]] == [("user", OPENING)]
     assert (run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run2.jsonl").exists()
+
+
+def test_a_failed_model_call_truncates_the_conversation_and_names_it(
+    bench_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    provider = FakeProvider({"user_sim": [], "agent": ["reply one"]})  # the simulator call at turn 2 fails
+
+    code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "1"], provider=provider)
+
+    assert code != 0
+    err = capsys.readouterr().err
+    assert "baseline/p07_reassurance/run1" in err
+    assert "Traceback" not in err
+    (run_dir,) = (bench_root / "runs").glob("*_test")
+    lines = read_jsonl(run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run1.jsonl")
+    assert [m["role"] for m in lines if m["type"] == "message"] == ["user", "agent"]  # kept what happened
+    assert lines[-1]["type"] == "end"
+    assert lines[-1]["status"] == "truncated"
+    assert lines[-1]["ended_by"] == "error"

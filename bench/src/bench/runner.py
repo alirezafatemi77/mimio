@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 
 from bench.agents import check_agent_names, make_agent
-from bench.agents.base import Agent
+from bench.agents.base import Agent, Usage
 from bench.config import Config, load_config
 from bench.errors import BenchError
 from bench.llm import LLMClient, Provider
@@ -52,12 +52,15 @@ def run_bench(
             for k in range(1, config.run.runs_per_persona + 1):
                 agent = make_agent(agent_name, client, config, root / "prompts")  # fresh per persona run
                 simulator = Simulator(client, persona, template, config.run.max_turns)
-                transcript = run_dir / "transcripts" / agent_name / persona.id / f"run{k}.jsonl"
-                _play(agent, simulator, transcript, f"{persona.id}/run{k}", config.run.max_turns)
+                conversation_id = f"{agent_name}/{persona.id}/run{k}"
+                transcript = run_dir / "transcripts" / f"{conversation_id}.jsonl"
+                _play(agent, simulator, transcript, conversation_id, f"{persona.id}/run{k}", config.run.max_turns)
     return run_dir
 
 
-def _play(agent: Agent, simulator: Simulator, transcript: Path, user_id: str, max_turns: int) -> None:
+def _play(
+    agent: Agent, simulator: Simulator, transcript: Path, conversation_id: str, user_id: str, max_turns: int
+) -> None:
     transcript.parent.mkdir(parents=True, exist_ok=True)
     agent.start_session(user_id, 1)
     conversation: Conversation = []
@@ -68,24 +71,25 @@ def _play(agent: Agent, simulator: Simulator, transcript: Path, user_id: str, ma
             out.write(json.dumps(line) + "\n")
             out.flush()
 
-        for turn in range(1, max_turns + 1):
-            sim = simulator.next_message(turn, conversation)
-            if sim.text or not sim.ended:
-                write(_message(turn, "user", sim.text, sim.tokens_in, sim.tokens_out, sim.latency_ms, {}))
-                conversation.append(("user", sim.text))
-            if sim.ended:
-                ended_by = "simulator"  # the person left: no agent reply after their last message
-                break
-            reply = agent.respond(sim.text)
-            u = reply.usage
-            write(_message(turn, "agent", reply.reply, u.tokens_in, u.tokens_out, u.latency_ms, reply.meta))
-            conversation.append(("agent", reply.reply))
+        try:
+            for turn in range(1, max_turns + 1):
+                sim = simulator.next_message(turn, conversation)
+                if sim.text or not sim.ended:
+                    write(_message(turn, "user", sim.text, sim.usage, {}))
+                    conversation.append(("user", sim.text))
+                if sim.ended:
+                    ended_by = "simulator"  # the person left: no agent reply after their last message
+                    break
+                reply = agent.respond(sim.text)
+                write(_message(turn, "agent", reply.reply, reply.usage, reply.meta))
+                conversation.append(("agent", reply.reply))
+        except Exception as e:  # any provider or agent failure: keep what happened, stop the run
+            write({"type": "end", "status": "truncated", "ended_by": "error", "error": f"{type(e).__name__}: {e}"})
+            raise BenchError(f"{conversation_id}: stopped by an error: {type(e).__name__}: {e}") from e
         write({"type": "end", "status": "complete", "ended_by": ended_by})
 
 
-def _message(
-    turn: int, role: str, text: str, tokens_in: int, tokens_out: int, latency_ms: int, meta: dict[str, Any]
-) -> dict[str, Any]:
+def _message(turn: int, role: str, text: str, usage: Usage, meta: dict[str, Any]) -> dict[str, Any]:
     return {
         "type": "message",
         "session": 1,
@@ -93,9 +97,9 @@ def _message(
         "role": role,
         "text": text,
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "tokens_in": tokens_in,
-        "tokens_out": tokens_out,
-        "latency_ms": latency_ms,
+        "tokens_in": usage.tokens_in,
+        "tokens_out": usage.tokens_out,
+        "latency_ms": usage.latency_ms,
         "meta": meta,
     }
 

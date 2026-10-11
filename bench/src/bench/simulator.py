@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from bench.agents.base import Usage
 from bench.llm import LLMClient, Message
 from bench.personas import Persona
 
@@ -22,12 +23,13 @@ def split_end_marker(raw: str) -> tuple[str, bool]:
     return raw.split(END_MARKER, 1)[0].strip(), True
 
 
+NO_CALL = Usage(tokens_in=0, tokens_out=0, latency_ms=0, calls=0)
+
+
 class SimTurn(BaseModel):
     text: str
     ended: bool
-    tokens_in: int = 0
-    tokens_out: int = 0
-    latency_ms: int = 0
+    usage: Usage = NO_CALL
 
 
 Conversation = list[tuple[Literal["user", "agent"], str]]
@@ -53,13 +55,8 @@ class Simulator:
         ]
         result = self._client.complete("user_sim", [system, *flipped])
         text, ended = split_end_marker(result.text)
-        return SimTurn(
-            text=text,
-            ended=ended,
-            tokens_in=result.tokens_in,
-            tokens_out=result.tokens_out,
-            latency_ms=result.latency_ms,
-        )
+        usage = Usage(tokens_in=result.tokens_in, tokens_out=result.tokens_out, latency_ms=result.latency_ms, calls=1)
+        return SimTurn(text=text, ended=ended, usage=usage)
 
     def prompt(self, turn: int) -> str:
         p = self._persona

@@ -11,11 +11,6 @@ from bench.llm import LLMClient
 _REGISTRY: dict[str, AgentFactory] = {"baseline": BaselineAgent}
 
 
-def register(name: str, factory: AgentFactory) -> None:
-    """Add an agent, e.g. the spec agent from its own package (Step 2+)."""
-    _REGISTRY[name] = factory
-
-
 def check_agent_names(names: list[str]) -> None:
     unknown = [n for n in names if n not in _REGISTRY]
     if unknown:
@@ -23,5 +18,5 @@ def check_agent_names(names: list[str]) -> None:
 
 
 def make_agent(name: str, client: LLMClient, config: Config, prompts: Path) -> Agent:
-    check_agent_names([name])
+    """Build a fresh agent. Call `check_agent_names` first."""
     return _REGISTRY[name](client, config, prompts)

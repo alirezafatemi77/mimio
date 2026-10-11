@@ -29,8 +29,8 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     try:
         run_dir = run_bench(
             config_path=args.config,
-            agent_names=_names(args.agents),
-            persona_ids=_names(args.personas) if args.personas else None,
+            agent_names=_split_names(args.agents),
+            persona_ids=_split_names(args.personas) if args.personas else None,
             runs=args.runs,
             label=args.label,
             provider=provider,
@@ -42,5 +42,5 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     return 0
 
 
-def _names(value: str) -> list[str]:
+def _split_names(value: str) -> list[str]:
     return [name.strip() for name in value.split(",") if name.strip()]

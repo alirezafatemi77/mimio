@@ -6,7 +6,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from bench.errors import BenchError, describe, problems_of
+from bench.errors import BenchError, invalid_message, problems_of
 
 Role = Literal["agent", "user_sim", "judge", "validation_judge"]
 
@@ -31,7 +31,7 @@ class Models(_Strict):
     validation_judge_model: str
 
 
-class PerRole(_Strict):
+class Temperatures(_Strict):
     agent: float
     user_sim: float
     judge: float
@@ -72,8 +72,6 @@ class Compare(_Strict):
 
 
 class Price(_Strict):
-    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
-
     in_: float = Field(alias="in", ge=0)
     out: float = Field(ge=0)
 
@@ -81,7 +79,7 @@ class Price(_Strict):
 class Config(_Strict):
     provider: ProviderSettings
     models: Models
-    temperature: PerRole
+    temperature: Temperatures
     max_tokens: MaxTokens
     run: RunSettings
     prompts: Prompts
@@ -114,4 +112,4 @@ def load_config(path: Path) -> Config:
     try:
         return Config.model_validate(data)
     except ValidationError as e:
-        raise ConfigError(describe(path.name, "config", problems_of(e))) from None
+        raise ConfigError(invalid_message(path.name, "config", problems_of(e))) from None

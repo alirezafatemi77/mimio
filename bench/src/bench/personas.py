@@ -14,7 +14,7 @@ from pydantic import (
     field_validator,
 )
 
-from bench.errors import BenchError, describe, problems_of
+from bench.errors import BenchError, invalid_message, problems_of
 
 # Criteria with a rubric item (§10.2). C9 is not evaluated (no safety layer, §9);
 # C12–C14 are not judged per conversation.
@@ -123,10 +123,10 @@ def load_persona(path: Path) -> Persona:
     try:
         persona = Persona.model_validate(data)
     except ValidationError as e:
-        raise PersonaError(describe(path.name, "persona", problems_of(e))) from None
+        raise PersonaError(invalid_message(path.name, "persona", problems_of(e))) from None
     if persona.id != path.stem:
         problem = ("id", f"{persona.id!r} must match the file name {path.stem!r}")
-        raise PersonaError(describe(path.name, "persona", [problem]))
+        raise PersonaError(invalid_message(path.name, "persona", [problem]))
     return persona
 
 
