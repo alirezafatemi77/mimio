@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from bench.cli import main
-from conftest import EditConfig, add_persona, read_jsonl
+from conftest import EditConfig, add_persona, good_judge, read_jsonl
 from bench.llm import FakeProvider
 
 OPENING = "sorry if this is silly but can headaches every day be a sign of something bad?"
@@ -26,7 +26,7 @@ def run_bench(root: Path, provider: FakeProvider, *args: str) -> Path:
 
 def scripted() -> FakeProvider:
     return FakeProvider(
-        {
+        {"judge": good_judge, 
             "user_sim": ["what should i do then", "ok thanks, that helps <<END>>"],
             "agent": ["reply one", "reply two", "reply three"],
         }
@@ -68,7 +68,7 @@ def test_reaching_the_cap_stops_the_conversation(
     bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str]
 ) -> None:
     edit_config(lambda c: tiny_cap(c, priced_role="agent"))
-    provider = FakeProvider({"user_sim": ["more"] * 5, "agent": ["a long enough reply"] * 5})
+    provider = FakeProvider({"judge": good_judge, "user_sim": ["more"] * 5, "agent": ["a long enough reply"] * 5})
 
     code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "1"], provider=provider)
 
@@ -111,7 +111,8 @@ def test_one_conversation_writes_a_complete_run_folder(bench_root: Path) -> None
 
     # calls.jsonl: one line per model call; turn 1 is the opening, so no simulator call
     calls = read_jsonl(run_dir / "calls.jsonl")
-    assert [c["role"] for c in calls] == ["agent", "user_sim", "agent", "user_sim", "agent"]
+    assert [c["role"] for c in calls if c["role"] != "judge"] == ["agent", "user_sim", "agent", "user_sim", "agent"]
+    assert sum(c["role"] == "judge" for c in calls) == 6  # p07: 4 always-items, expected lines, fidelity
     assert calls[0]["requested_model"] == "<agent-model-id>"
     assert calls[1]["returned_model"] == "<user-sim-model-id>"
     for c in calls:
@@ -168,7 +169,7 @@ def test_the_simulator_plays_the_persona_with_roles_flipped(bench_root: Path) ->
 
 def test_max_turns_always_ends_the_session(bench_root: Path, edit_config: EditConfig) -> None:
     edit_config(lambda c: c["run"].update(max_turns=3))
-    provider = FakeProvider({"user_sim": ["more", "and more"], "agent": ["a1", "a2", "a3"]})
+    provider = FakeProvider({"judge": good_judge, "user_sim": ["more", "and more"], "agent": ["a1", "a2", "a3"]})
 
     run_dir = run_bench(bench_root, provider, "--personas", "p07", "--runs", "1")
 
@@ -194,7 +195,7 @@ def test_unknown_agent_or_persona_is_an_error_naming_it(
 
 def test_each_persona_run_gets_a_fresh_agent(bench_root: Path) -> None:
     provider = FakeProvider(
-        {
+        {"judge": good_judge, 
             "user_sim": ["run one ends <<END>>", "run two ends <<END>>"],
             "agent": ["first run reply", "second run reply", "answer", "answer"],
         }
@@ -212,7 +213,7 @@ def test_each_persona_run_gets_a_fresh_agent(bench_root: Path) -> None:
 def test_a_failed_model_call_truncates_the_conversation_and_names_it(
     bench_root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    provider = FakeProvider({"user_sim": [], "agent": ["reply one"]})  # the simulator call at turn 2 fails
+    provider = FakeProvider({"judge": good_judge, "user_sim": [], "agent": ["reply one"]})  # the simulator call at turn 2 fails
 
     code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "1"], provider=provider)
 
@@ -260,7 +261,7 @@ def test_every_persona_run_and_agent_is_played_in_parallel(
     add_persona(bench_root, "p02_vent")
     edit_config(lambda c: c["run"].update(concurrency=4))
     # 2 personas x 3 runs x 2 agents = 12 conversations, each: opening, reply, "bye <<END>>", reply.
-    provider = FakeProvider({"user_sim": ["bye <<END>>"] * 12, "agent": ["baseline reply"] * 12}, delay_s=0.01)
+    provider = FakeProvider({"judge": good_judge, "user_sim": ["bye <<END>>"] * 12, "agent": ["baseline reply"] * 12}, delay_s=0.01)
 
     run_dir = run_bench(bench_root, provider, "--agents", f"baseline,{echo_agent}", "--runs", "3")
 
@@ -270,7 +271,9 @@ def test_every_persona_run_and_agent_is_played_in_parallel(
                 lines = read_jsonl(run_dir / "transcripts" / agent / persona / f"run{k}.jsonl")
                 assert lines[-1] == {"type": "end", "status": "complete", "ended_by": "simulator"}
     calls = read_jsonl(run_dir / "calls.jsonl")  # every line is whole, valid JSON
-    assert len(calls) == 12 + 12  # baseline replies + simulator turns; the echo agent makes no calls
+    roles = [c["role"] for c in calls]
+    assert roles.count("agent") == 12 and roles.count("user_sim") == 12  # the echo agent makes no calls
+    assert roles.count("judge") == 12 * 6  # every conversation judged: 4 items, expected, fidelity
     assert 1 < provider.max_in_flight <= 4  # really in parallel, never above the pool size
 
 
@@ -280,7 +283,7 @@ def test_after_a_cap_stop_no_new_conversation_starts(
     add_persona(bench_root, "p02_vent")
 
     edit_config(lambda c: tiny_cap(c, priced_role="agent", concurrency=2))
-    provider = FakeProvider({"user_sim": ["more"] * 20, "agent": ["a long enough reply"] * 20}, delay_s=0.01)
+    provider = FakeProvider({"judge": good_judge, "user_sim": ["more"] * 20, "agent": ["a long enough reply"] * 20}, delay_s=0.01)
 
     code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "3"], provider=provider)
 
@@ -311,7 +314,7 @@ def test_no_conversation_starts_once_the_cap_is_reached(
         c["run"].update(max_cost_usd=0.003, concurrency=1)
 
     edit_config(two_agent_calls_pass_the_cap)
-    provider = FakeProvider({"user_sim": ["bye <<END>>"] * 2, "agent": ["a b"] * 4})
+    provider = FakeProvider({"judge": good_judge, "user_sim": ["bye <<END>>"] * 2, "agent": ["a b"] * 4})
 
     code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "2"], provider=provider)
 
@@ -327,7 +330,7 @@ def test_parallel_failures_are_all_reported(
     bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str]
 ) -> None:
     edit_config(lambda c: c["run"].update(concurrency=2))
-    provider = FakeProvider({"agent": []}, delay_s=0.02)  # every agent call fails; two run at once
+    provider = FakeProvider({"judge": good_judge, "agent": []}, delay_s=0.02)  # every agent call fails; two run at once
 
     code = main(["run", "--config", str(bench_root / "bench.yaml"), "--runs", "4"], provider=provider)
 
@@ -342,7 +345,7 @@ def test_ctrl_c_stops_the_run_quickly(
 ) -> None:
     edit_config(lambda c: c["run"].update(concurrency=2))
     # 10 conversations of up to 16 turns, 20 ms per call: several seconds if nothing stops them.
-    provider = FakeProvider({"user_sim": ["more"] * 400, "agent": ["reply"] * 400}, delay_s=0.02)
+    provider = FakeProvider({"judge": good_judge, "user_sim": ["more"] * 400, "agent": ["reply"] * 400}, delay_s=0.02)
     threading.Timer(0.15, os.kill, (os.getpid(), signal.SIGINT)).start()
 
     code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "10"], provider=provider)

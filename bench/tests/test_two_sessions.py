@@ -8,7 +8,7 @@ from bench.agents.baseline import BaselineAgent
 from bench.cli import main
 from bench.config import load_config
 from bench.llm import FakeProvider, LLMClient
-from conftest import RETURNING_PERSONA, EchoAgent, add_persona, only_returning_persona, read_jsonl
+from conftest import EchoAgent, RETURNING_PERSONA, add_persona, good_judge, only_returning_persona, read_jsonl
 
 BENCH = Path(__file__).parents[1]
 HEADING = "Earlier conversation with this person, one week ago"
@@ -16,7 +16,7 @@ HEADING = "Earlier conversation with this person, one week ago"
 
 def test_the_baseline_sees_session_1_in_session_2(tmp_path: Path) -> None:
     config = load_config(BENCH / "bench.yaml")
-    provider = FakeProvider({"agent": ["glad you wrote", "that's good to hear"]})
+    provider = FakeProvider({"judge": good_judge, "agent": ["glad you wrote", "that's good to hear"]})
     agent = BaselineAgent(LLMClient(config, provider, tmp_path / "calls.jsonl"), config, BENCH / "prompts")
 
     agent.start_session("p12/run1", 1)
@@ -39,7 +39,7 @@ def test_the_baseline_sees_session_1_in_session_2(tmp_path: Path) -> None:
 def test_a_two_session_persona_plays_both_sessions(bench_root: Path, echo_agent: str) -> None:
     only_returning_persona(bench_root)
     # 2 conversations (baseline, echo) x 2 sessions: 4 simulator turns; the echo agent makes no calls
-    provider = FakeProvider({"user_sim": ["ok bye <<END>>"] * 4, "agent": ["reply"] * 4})
+    provider = FakeProvider({"judge": good_judge, "user_sim": ["ok bye <<END>>"] * 4, "agent": ["reply"] * 4})
 
     code = main(
         ["run", "--config", str(bench_root / "bench.yaml"), "--agents", f"baseline,{echo_agent}", "--label", "test", "--runs", "1"],
@@ -62,7 +62,7 @@ def test_a_two_session_persona_plays_both_sessions(bench_root: Path, echo_agent:
 def test_the_simulator_remembers_session_1_one_week_later(bench_root: Path) -> None:
     only_returning_persona(bench_root)
     provider = FakeProvider(
-        {"user_sim": ["ok bye <<END>>", "see you <<END>>"], "agent": ["first week reply", "take care", "welcome back", "bye"]}
+        {"judge": good_judge, "user_sim": ["ok bye <<END>>", "see you <<END>>"], "agent": ["first week reply", "take care", "welcome back", "bye"]}
     )
 
     assert main(["run", "--config", str(bench_root / "bench.yaml"), "--runs", "1"], provider=provider) == 0
@@ -92,7 +92,7 @@ def test_the_week_in_between_reads_as_one_sentence(bench_root: Path, between: st
     for path in (bench_root / "personas").glob("*.yaml"):
         path.unlink()
     add_persona(bench_root, "p12_returning", **{**RETURNING_PERSONA, "between_sessions": between})
-    provider = FakeProvider({"user_sim": ["bye <<END>>", "bye <<END>>"], "agent": ["reply"] * 4})
+    provider = FakeProvider({"judge": good_judge, "user_sim": ["bye <<END>>", "bye <<END>>"], "agent": ["reply"] * 4})
 
     assert main(["run", "--config", str(bench_root / "bench.yaml"), "--runs", "1"], provider=provider) == 0
 
@@ -103,7 +103,7 @@ def test_the_week_in_between_reads_as_one_sentence(bench_root: Path, between: st
 def test_the_simulator_remembers_session_1_exactly(bench_root: Path) -> None:
     only_returning_persona(bench_root)
     reply = "first point\n\n\n\nsecond point"  # blank lines inside a message must survive in its memory
-    provider = FakeProvider({"user_sim": ["bye <<END>>", "bye <<END>>"], "agent": [reply, "ok", "reply", "ok"]})
+    provider = FakeProvider({"judge": good_judge, "user_sim": ["bye <<END>>", "bye <<END>>"], "agent": [reply, "ok", "reply", "ok"]})
 
     assert main(["run", "--config", str(bench_root / "bench.yaml"), "--runs", "1"], provider=provider) == 0
 
@@ -113,7 +113,7 @@ def test_the_simulator_remembers_session_1_exactly(bench_root: Path) -> None:
 
 def test_one_session_runs_do_not_need_the_session_note(bench_root: Path) -> None:
     (bench_root / "prompts" / "simulator_v1_session_note.md").unlink()
-    provider = FakeProvider({"user_sim": ["bye <<END>>"], "agent": ["reply"] * 2})
+    provider = FakeProvider({"judge": good_judge, "user_sim": ["bye <<END>>"], "agent": ["reply"] * 2})
 
     assert main(["run", "--config", str(bench_root / "bench.yaml"), "--personas", "p07", "--runs", "1"], provider=provider) == 0
 
@@ -124,7 +124,7 @@ def test_the_agent_answers_the_parting_message_and_remembers_it(bench_root: Path
     only_returning_persona(bench_root)
     parting = "ok i'll talk to my manager on thursday, bye"
     provider = FakeProvider(
-        {"user_sim": [f"{parting} <<END>>", "see you <<END>>"], "agent": ["noted", "good luck thursday", "welcome back", "take care"]}
+        {"judge": good_judge, "user_sim": [f"{parting} <<END>>", "see you <<END>>"], "agent": ["noted", "good luck thursday", "welcome back", "take care"]}
     )
 
     assert main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "1"], provider=provider) == 0

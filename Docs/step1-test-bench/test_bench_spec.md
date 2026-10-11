@@ -1,6 +1,6 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v10 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v10 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5) and two-session personas (T3). All decisions are listed in §19.
+**Status:** v11 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v11 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3) and the judge (T7). All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
@@ -636,6 +636,13 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Baseline, session 2:** the system message is the frozen prompt, then the Appendix A heading on its own line and the earlier session as `User:` and `Assistant:` lines; then the new session as normal messages. That framing is `prompts/baseline_v1_earlier.md`, versioned with the baseline prompt (§8, Appendix A).
 - **The last message (operator's decision):** the agent answers the person's last message, the one carrying `<<END>>`. Before, it never reached the agent, so the baseline's session-2 memory missed it, and for p12 (C7) that message can hold the plan itself. No change to the §7 interface (§6, §8).
 - **Judging two sessions:** transcripts restart turn numbers each session; T7 numbers turns continuously across sessions for the judge (§10.1) and maps them back.
+
+**Made (2026-10-11, v11, while building T7)**
+- **Rubric file:** `rubrics/v1.yaml` has `status: draft`, each item's question copied from §10.2, and anchors for 5, 3 and 1 (as in the §10.2 example). The C3 anchors are the spec's; the rest are drafts for clinician review. `applies` is `always`, `two_session` or a criterion tag. `sim_fidelity` has its own question and anchors (§10.2).
+- **Judge input:** each prompt gets the persona file (without `status`), the transcript with the two sides called **Person** and **Agent**, and the item with its anchors. A two-session run shows a session marker and numbers turns on across sessions; the judgement file records each session's turn range (`sessions`) so turns can be mapped back (§10.1).
+- **Parsing:** the JSON object in the reply is validated: the `id` must match, scores are 1–5, cited turns must exist, and the expected lines come back one per behaviour in order (stored with the persona's own wording). One retry sends the model its own reply and the error. After two failures: `score: null`, `missing: true` (Appendix C).
+- **When:** in the same worker, right after a conversation finishes, under the cap. If the cap stops judging partway, no judgement file is written; `bench judge` (T8) can judge it later. A run is now `complete` when every planned conversation finished and was judged (§13).
+- **Dry run:** includes judge calls (one per applicable item, plus expected lines and fidelity). The judge cost counts one parse retry per call, so it is loose on purpose (§13).
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.

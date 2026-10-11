@@ -3,10 +3,14 @@
 import math
 from pathlib import Path
 
+import yaml
+
 from pydantic import BaseModel
 
 from bench.config import Config, Role
+from bench.judge import RETRY, load_judge_prompts
 from bench.personas import Persona
+from bench.rubric import load_rubric
 from bench.simulator import render_prompt
 
 CHARS_PER_TOKEN = 3  # English averages about 4 characters per token, so this overestimates on purpose
@@ -27,7 +31,7 @@ def estimate(config: Config, root: Path, agent_count: int, personas: list[Person
     """Worst case: every session runs to `max_turns` and every message is `max_tokens` long.
 
     Every agent is estimated like the baseline: one call per turn with the full conversation, and the
-    whole earlier session in a second session. Judge calls arrive with T7.
+    whole earlier session in a second session. Every judge call is counted with one parse retry.
     """
     prompts = root / "prompts"
     agent_system = _tokens((prompts / f"{config.prompts.baseline}.md").read_text())
@@ -37,7 +41,12 @@ def estimate(config: Config, root: Path, agent_count: int, personas: list[Person
         sim_note = _tokens((prompts / f"{config.prompts.simulator}_session_note.md").read_text())
         agent_note = _tokens((prompts / f"{config.prompts.baseline}_earlier.md").read_text())
     turns, agent_out, sim_out = config.run.max_turns, config.max_tokens.agent, config.max_tokens.user_sim
-    agent, sim = RoleEstimate(), RoleEstimate()
+    agent, sim, judge = RoleEstimate(), RoleEstimate(), RoleEstimate()
+    rubric = load_rubric(prompts.parent / "rubrics" / f"{config.rubric}.yaml")
+    judge_prompts = load_judge_prompts(root, config.prompts.judge)
+    judge_template = max(_tokens(t) for t in judge_prompts)
+    judge_anchors = max(_tokens(i.question + i.anchor_text()) for i in [*rubric.items.values(), rubric.sim_fidelity])
+    judge_out = config.max_tokens.judge
     for persona in personas:
         sim_system = _tokens(render_prompt(template, persona, turns, turns))  # longest at the last turn
         earlier, earlier_messages = 0, 0  # earlier sessions, which both sides see again in session 2
@@ -62,12 +71,21 @@ def estimate(config: Config, root: Path, agent_count: int, personas: list[Person
                 messages += 1
             earlier += history
             earlier_messages += messages
+        # judged once per conversation: one call per applicable item, plus the expected lines and fidelity
+        persona_text = _tokens(yaml.safe_dump(persona.model_dump(mode="json"), sort_keys=False))
+        transcript = earlier + MESSAGE_OVERHEAD * earlier_messages  # every message on its own numbered line
+        first_try = judge_template + persona_text + transcript + judge_anchors
+        retry = first_try + judge_out + _tokens(RETRY) + 100  # its own reply and the error, sent back once
+        calls = len(rubric.applicable(persona)) + 2
+        judge.calls += calls
+        judge.tokens_in += calls * (first_try + retry)
+        judge.tokens_out += calls * 2 * judge_out
     n = agent_count * config.run.runs_per_persona  # conversations per persona
 
     def scaled(est: RoleEstimate) -> RoleEstimate:
         return RoleEstimate(calls=est.calls * n, tokens_in=est.tokens_in * n, tokens_out=est.tokens_out * n)
 
-    return {"agent": scaled(agent), "user_sim": scaled(sim)}
+    return {"agent": scaled(agent), "user_sim": scaled(sim), "judge": scaled(judge)}
 
 
 def dry_run_report(config: Config, root: Path, agent_names: list[str], personas: list[Persona]) -> str:
@@ -85,14 +103,14 @@ def dry_run_report(config: Config, root: Path, agent_names: list[str], personas:
         cost = config.prices_usd_per_mtok[config.model_for(role)].cost(est.tokens_in, est.tokens_out)
         total += cost
         lines.append(f"{role:<10}{est.calls:>8}{est.tokens_in:>14}{est.tokens_out:>14}{cost:>14.4f}")
-    lines.append(f"{'judge':<10}{'-':>8}   not included yet (T7)")
     lines += [
         "",
         f"Upper-bound cost: ${total:.6f}",
         "Assumes every session runs to max_turns with every message at max_tokens. Input text is counted",
         f"at 1 token per {CHARS_PER_TOKEN} characters plus {MESSAGE_OVERHEAD} per message, generous for English. A",
         "tokenizer that splits text more finely (other languages, code) can still exceed it. Every agent",
-        "is estimated like the baseline: one call per turn.",
+        "is estimated like the baseline: one call per turn. Judge tokens and cost include one parse retry",
+        "per judge call; the calls column shows first attempts.",
     ]
     estimated_models = {config.model_for(role) for role in estimates}
     zero = [m for m in config.zero_priced_models() if m in estimated_models]
