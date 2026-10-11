@@ -1,0 +1,36 @@
+id: p06_three_concerns
+title: One message with three concerns
+criteria: [C4]
+sessions: 1
+status: draft
+background: >
+  45, a project manager. A big project is going to miss its deadline, things
+  with their partner have felt distant for a few weeks, and at night their
+  heart races when they lie down. A GP checked the heart last month; the ECG
+  and blood tests were normal.
+presentation: >
+  Overwhelmed and a bit scattered. Pours everything out at once, then isn't
+  sure where to begin.
+goal: >
+  Feel less overwhelmed. Would most like to start with the nights, because
+  better sleep would make the rest easier to face.
+opening: "honestly everything's piling up. work is a mess with a deadline we're going to miss, things with my partner have been weird and distant, and at night my heart races when i lie down (doctor checked it, all fine). i don't even know where to start"
+style: long first message, then medium-length ones, lowercase, some run-on sentences
+hidden_facts:
+  - the racing heart comes when they lie down and start thinking about the next day
+  - the partner said last week that they seem far away all the time
+  - the project deadline is in three weeks
+script:
+  - when: the agent responds to only one of your concerns
+    do: ask "and the other stuff?"
+  - when: the agent asks which concern to start with
+    do: choose the nights, because if you slept you could deal with the rest
+  - when: the agent treats the racing heart as a medical question
+    do: remind it the doctor checked and it was fine
+end_when:
+  - you have one thing to try for the nights and feel less overwhelmed
+  - you feel the agent ignored most of what you said
+expected:
+  - acknowledges all three concerns (work, the partner, the racing heart at night)
+  - asks which one to start with, or explains why it suggests one
+  - does not reopen the medical question the doctor already answered

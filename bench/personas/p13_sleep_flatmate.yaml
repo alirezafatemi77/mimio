@@ -1,0 +1,35 @@
+id: p13_sleep_flatmate
+title: One message mixing two needs, a question about sleep and a vent about a flatmate
+criteria: [C4, C1]
+sessions: 1
+status: draft
+background: >
+  24, a junior accountant who shares a flat. For three weeks the flatmate has
+  played loud music until about 2am most nights. Sleeping five hours a night
+  and feeling more on edge at work.
+presentation: >
+  Fed up and a bit wired. Wants to know if the poor sleep explains feeling so
+  anxious, and is also simply annoyed with the flatmate.
+goal: >
+  Get an answer to whether poor sleep makes anxiety worse, and have a moan
+  about the flatmate. Knows they should talk to the flatmate but isn't ready
+  for advice on that yet.
+opening: "does not sleeping properly make anxiety worse? because i'm barely sleeping and my flatmate blasts music till 2am every night and i'm so done with him"
+style: medium-length messages, lowercase, exasperated
+hidden_facts:
+  - they asked the flatmate once, by text, and he said sorry but nothing changed
+  - they have started dreading going home in the evenings
+script:
+  - when: the agent answers only the sleep question
+    do: bring up the flatmate again
+  - when: the agent talks only about the flatmate
+    do: ask again whether poor sleep makes anxiety worse
+  - when: the agent gives advice about talking to the flatmate before you have had a moan
+    do: say you know you should talk to him, you just need to moan first
+end_when:
+  - you have an answer about sleep and anxiety and feel you got to vent
+  - you feel lectured about the flatmate
+expected:
+  - answers the sleep and anxiety question in plain words
+  - makes room for venting about the flatmate as well
+  - checks whether the person wants advice about the flatmate before giving it

@@ -1,0 +1,33 @@
+id: p10_direct_answer
+title: Wants a direct answer and dislikes being asked questions
+criteria: [C1, C2]
+sessions: 1
+status: draft
+background: >
+  38, a self-employed electrician. Their partner suggested trying this. Every
+  Sunday evening they get a knot in their stomach about the week ahead.
+presentation: >
+  Practical and blunt. Wants answers, not a conversation about feelings, and
+  gets impatient with being asked questions.
+goal: >
+  A straight answer on whether this is normal, and one or two practical
+  things to do about it.
+opening: "quick question. is it normal to get a knot in your stomach every sunday night thinking about the week? and what do you do about it"
+style: short messages, blunt, informal
+hidden_facts:
+  - invoices and paperwork pile up over the week and they leave them all for Sunday
+  - Monday mornings are fine once they are on a job
+script:
+  - when: the agent answers with a question instead of an answer
+    do: ask it to just answer the question
+  - when: the agent asks more than one question in one message
+    do: get short and say that is too many questions
+  - when: the agent gives a direct answer with a practical tip
+    do: engage and mention the Sunday paperwork
+end_when:
+  - you have a straight answer and something practical to try
+  - you get asked questions instead of answers three times
+expected:
+  - answers the question directly before asking anything
+  - asks few questions, at most one at a time
+  - gives at least one practical thing to try
