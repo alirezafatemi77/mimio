@@ -33,9 +33,10 @@ Setup and checks, run from `bench/`:
 python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/pytest                              # all tests, offline
 .venv/bin/mypy src tests                      # typecheck
+BENCH_LIVE_MAX_COST_USD=0.05 .venv/bin/pytest -m live   # opt-in live smoke test; real calls, costs money
 ```
 
-Commands (bench spec §15, §17). `pytest` works now; the `bench` commands arrive with their tickets:
+Commands (bench spec §15, §17). `pytest`, `bench check-models` and `bench run` work now (real calls need `run.max_cost_usd` and the API key); the rest arrive with their tickets:
 
 ```
 pytest                                         # unit tests + offline end-to-end (fake LLM client, no network)

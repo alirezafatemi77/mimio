@@ -95,6 +95,11 @@ class Config(_Strict):
             "validation_judge": self.models.validation_judge_model,
         }[role]
 
+    def unpriced_models(self) -> list[str]:
+        """Configured models with no entry in the price table."""
+        roles: list[Role] = ["agent", "user_sim", "judge", "validation_judge"]
+        return sorted({self.model_for(r) for r in roles} - set(self.prices_usd_per_mtok))
+
     def temperature_for(self, role: Role) -> float:
         t = self.temperature
         # The validation judge runs at the judge's temperature (§4).

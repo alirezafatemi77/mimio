@@ -1,6 +1,6 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v6 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5 and v6 record the small decisions made while building the persona loader (T1) and the tracer bullet (T2). All decisions are listed in §19.
+**Status:** v7 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v7 record the small decisions made while building the persona loader (T1), the tracer bullet (T2) and the real client (T6). All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
@@ -433,7 +433,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | File | Contents |
 |---|---|
 | `config.yaml` | Resolved config: model IDs, temperatures, `max_tokens`, prompt, rubric and persona-set versions, cap, git commit. Saved as `git` (commit, and whether the code had uncommitted changes), `selection` (agents, personas, label) and `config` |
-| `calls.jsonl` | One line per model call: role, requested and returned model ID, `system_fingerprint`, tokens, latency, retries, cost |
+| `calls.jsonl` | One line per model call: role, requested and returned model ID, `system_fingerprint`, tokens, latency, retries, cost (`cost_usd`). A failed call gets a line with `error` instead |
 | `cost.json` | Spend by role, the cap, and run status (`complete` / `incomplete`) |
 | `transcripts/<agent>/<persona>/run<k>.jsonl` | One line per message: role, text, turn, session, timestamp, tokens, latency, `meta`; plus a final `end` line with the conversation status (`complete` / `truncated`) and `ended_by` (`simulator`, `max_turns` or `error`) |
 | `judgements/<agent>/<persona>/run<k>.json` | Judge output (Appendix C) |
@@ -450,7 +450,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 
 | Command | What it does |
 |---|---|
-| `bench check-models` | Lists the provider's models, confirms the four configured IDs exist and have prices in config, and makes one tiny test call each |
+| `bench check-models` | Lists the provider's models, confirms the four configured IDs exist and have prices in config, and makes one tiny test call each (at most 8 output tokens, under the cap). Prints pass or fail per model, and skips the call for a model that isn't offered or has no price |
 | `bench run --agents baseline --label baseline-v1` | Runs every persona × 3 runs against the given agents, judges them, and writes the run folder and report |
 | `bench run --agents baseline,core_v1 --targets C1,C3,C10,C11 --label core-v1` | A comparison run: both agents in the same run, labelled per §11 |
 | `bench run ... --dry-run` | Prints call counts and the estimated cost; no API calls |
@@ -546,7 +546,7 @@ The spec agent (roadmap Step 2+) will live in its own package and register itsel
   - validation-set selection: one per persona, low safety-critical cases included or listed.
 - **Test double:** the fake LLM client is the only one. It is injected at the CLI entry point. It replaces only the provider call: the shared client's logging (and later its budget) stay real in tests, so the offline cap test checks the real stop logic. Agents in tests are real implementations of the §7 interface (the baseline and one simple fake agent).
 - **Offline end-to-end:** a fake LLM client with scripted replies runs a full comparison `bench run` (simulator, baseline, a second fake agent, judge, report) with no network. A second fake run, with concurrency above 1, hits a tiny spending cap. It checks that the run stops, is marked `incomplete`, keeps its completed results, and has no labels or verdict even though it was configured with 3 runs. A development run with two agents also has no labels or verdict. These tests run on every change.
-- **Live smoke test:** 1 persona × 1 run × 4 turns against the real provider. It runs only when explicitly enabled, with a small cap, and never in the default test run.
+- **Live smoke test:** 1 persona × 1 run × 4 turns against the real provider. It runs only when explicitly enabled, with a small cap, and never in the default test run: `BENCH_LIVE_MAX_COST_USD=<cap> pytest -m live`. The cap you set is the opt-in.
 
 ## 18. Done when
 
@@ -610,6 +610,12 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Errors:** a conversation stopped by an error is `truncated` (`ended_by: error`) and the run stops with a clear message (§13).
 - **Run folder:** `config.yaml` layout, the `end` line, the label rule and the `_2` suffix (§14).
 - **Two-session personas:** rejected with a clear error until T3 adds session 2.
+
+**Made (2026-10-11, v7, while building T6)**
+- **Real client:** the `openai` SDK with its own 60 s timeout and at most 3 retries. A reply with no token usage is an error, because its cost can't be tracked (§4).
+- **Minimal cap:** inside the shared client, one lock. Every configured model needs a price before a run starts. A cap stop saves the conversation as `truncated` (`ended_by: cap`) and stops the run; T5 adds `cost.json` and run status (§13).
+- **`check-models`:** tiny calls of at most 8 output tokens; no call for a model that isn't offered or priced (§15).
+- **Live smoke test:** opt-in with `pytest -m live` plus a cap in `BENCH_LIVE_MAX_COST_USD` (§17).
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.

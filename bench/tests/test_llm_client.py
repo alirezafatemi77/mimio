@@ -1,0 +1,90 @@
+"""The shared LLM client: cost per call and the spending cap (bench spec §4, §13)."""
+
+import json
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from bench.config import Config
+from bench.llm import BudgetExhausted, FakeProvider, LLMClient, Message
+
+BENCH_YAML = Path(__file__).parents[1] / "bench.yaml"
+
+# Fake tokens are word counts: this prompt is 3 tokens in, each reply "a b" is 2 tokens out.
+PROMPT = [Message(role="user", content="one two three")]
+
+
+def config(max_cost_usd: float | None = None, agent_price: tuple[float, float] = (2.0, 10.0)) -> Config:
+    data: dict[str, Any] = yaml.safe_load(BENCH_YAML.read_text())
+    data["run"]["max_cost_usd"] = max_cost_usd
+    data["prices_usd_per_mtok"]["<agent-model-id>"] = {"in": agent_price[0], "out": agent_price[1]}
+    return Config.model_validate(data)
+
+
+def test_each_call_costs_its_tokens_at_the_configured_prices(tmp_path: Path) -> None:
+    log = tmp_path / "calls.jsonl"
+    client = LLMClient(config(), FakeProvider({"agent": ["a b"]}), log)
+
+    client.complete("agent", PROMPT)
+
+    # 3 tokens in at $2/M + 2 tokens out at $10/M = $0.000026
+    (call,) = [json.loads(line) for line in log.read_text().splitlines()]
+    assert call["cost_usd"] == pytest.approx(0.000026)
+    assert client.spent_usd == pytest.approx(0.000026)
+
+
+def test_no_call_starts_once_spend_reaches_the_cap(tmp_path: Path) -> None:
+    # Each call costs $0.000026. Cap $0.00005: calls 1 and 2 start (spent 0, then 0.000026),
+    # call 3 is refused (spent 0.000052 >= cap). Overshoot is the one call that was admitted.
+    provider = FakeProvider({"agent": ["a b"] * 5})
+    client = LLMClient(config(max_cost_usd=0.00005), provider, tmp_path / "calls.jsonl")
+
+    client.complete("agent", PROMPT)
+    client.complete("agent", PROMPT)
+    with pytest.raises(BudgetExhausted):
+        client.complete("agent", PROMPT)
+
+    assert len(provider.requests) == 2  # the refused call never reached the provider
+    assert client.spent_usd == pytest.approx(0.000052)
+
+
+def test_concurrent_calls_overshoot_the_cap_by_at_most_the_calls_in_flight(tmp_path: Path) -> None:
+    threads, cost = 8, 0.000026
+    cap = 10 * cost
+    provider = FakeProvider({"agent": ["a b"] * 200}, delay_s=0.005)
+    log = tmp_path / "calls.jsonl"
+    client = LLMClient(config(max_cost_usd=cap), provider, log)
+
+    def keep_calling() -> None:
+        try:
+            while True:
+                client.complete("agent", PROMPT)
+        except BudgetExhausted:
+            pass
+
+    workers = [threading.Thread(target=keep_calling) for _ in range(threads)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+
+    assert cap <= client.spent_usd <= cap + threads * cost
+    lines = [json.loads(line) for line in log.read_text().splitlines()]  # every line intact
+    assert len(lines) == len(provider.requests)
+    assert sum(c["cost_usd"] for c in lines) == pytest.approx(client.spent_usd)
+
+
+def test_a_failed_call_is_logged_with_its_error(tmp_path: Path) -> None:
+    log = tmp_path / "calls.jsonl"
+    client = LLMClient(config(), FakeProvider({"agent": []}), log)  # no reply left: the call fails
+
+    with pytest.raises(RuntimeError):
+        client.complete("agent", PROMPT)
+
+    (call,) = [json.loads(line) for line in log.read_text().splitlines()]
+    assert call["role"] == "agent"
+    assert "no scripted reply" in call["error"]
+    assert client.spent_usd == 0

@@ -33,11 +33,49 @@ def scripted() -> FakeProvider:
     )
 
 
-def test_without_a_real_client_bench_run_says_so(capsys: pytest.CaptureFixture[str]) -> None:
-    code = main(["run", "--personas", "p07", "--runs", "1"], provider=None)
+def set_config(root: Path, **run_settings: object) -> None:
+    config = yaml.safe_load((root / "bench.yaml").read_text())
+    config["run"].update(run_settings)
+    (root / "bench.yaml").write_text(yaml.safe_dump(config))
+
+
+def test_real_calls_need_a_spending_cap(bench_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # The committed bench.yaml leaves max_cost_usd unset, so the real provider must refuse.
+    code = main(["run", "--config", str(bench_root / "bench.yaml")], provider=None)
 
     assert code != 0
-    assert "no real llm client" in capsys.readouterr().err.lower()
+    assert "max_cost_usd" in capsys.readouterr().err
+    assert not (bench_root / "runs").exists()
+
+
+def test_real_calls_need_the_api_key(
+    bench_root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_config(bench_root, max_cost_usd=0.10)
+    monkeypatch.delenv("CHEAPERINFERENCE_API_KEY", raising=False)
+
+    code = main(["run", "--config", str(bench_root / "bench.yaml")], provider=None)
+
+    assert code != 0
+    assert "CHEAPERINFERENCE_API_KEY" in capsys.readouterr().err
+
+
+def test_reaching_the_cap_stops_the_conversation(bench_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Fake costs are 0 at the placeholder prices; give the agent a price so spend can reach the cap.
+    config = yaml.safe_load((bench_root / "bench.yaml").read_text())
+    config["prices_usd_per_mtok"]["<agent-model-id>"] = {"in": 1000.0, "out": 1000.0}
+    config["run"]["max_cost_usd"] = 0.01
+    (bench_root / "bench.yaml").write_text(yaml.safe_dump(config))
+    provider = FakeProvider({"user_sim": ["more"] * 5, "agent": ["a long enough reply"] * 5})
+
+    code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "1"], provider=provider)
+
+    assert code != 0
+    assert "spending cap" in capsys.readouterr().err
+    (run_dir,) = (bench_root / "runs").glob("*_test")
+    lines = read_jsonl(run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run1.jsonl")
+    assert lines[-1]["status"] == "truncated"
+    assert lines[-1]["ended_by"] == "cap"
 
 
 def test_one_conversation_writes_a_complete_run_folder(bench_root: Path) -> None:
