@@ -14,7 +14,7 @@ from typing import Any, NamedTuple, TypeVar
 from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError
 
 from bench.files import read_jsonl, read_prompt, write_atomic
-from bench.llm import LLMClient, Message
+from bench.llm import CallResult, LLMClient, Message, Served
 from bench.parallel import Stopped
 from bench.personas import Persona
 from bench.rubric import Rubric, load_rubric, rubric_path
@@ -107,13 +107,16 @@ class Judge:
         self._prompts = prompts
         # rubric, judge prompts and judging round: recorded in every judgement, so an older one is known stale
         self._stamp = stamp
+        self._served: list[CallResult] = []  # this judgement's calls, for what served it
 
     def judge(self, persona: Persona, transcript: Path, out: Path, stop: threading.Event | None = None) -> None:
         """Judge the conversation in `transcript` and write the judgement file `out`.
 
         Checks `stop` before every call: if the run is stopping, raises `Stopped` and writes nothing.
-        The judgement records the rubric, judge prompts and judging round it was made under.
+        The judgement records the rubric, judge prompts and judging round it was made under, and the
+        models and fingerprints that served it (§11.4 compares them within the current round).
         """
+        self._served = []
         messages = [m for m in read_jsonl(transcript) if m.get("type") == "message"]
         numbered, sessions, last_turn = _numbered(messages)
         conversation = _Conversation({"persona": persona_text(persona), "transcript": numbered}, last_turn, stop)
@@ -128,6 +131,9 @@ class Judge:
             "items": items,
             "expected": expected,
             "sim_fidelity": fidelity,
+            "served": Served.of(
+                (c.returned_model for c in self._served), (c.system_fingerprint for c in self._served)
+            )._asdict(),
         }
         write_atomic(out, json.dumps(judgement, indent=2) + "\n")
 
@@ -193,6 +199,7 @@ class Judge:
             if stop is not None and stop.is_set():
                 raise Stopped
             reply = self._client.complete("judge", messages)
+            self._served.append(reply)
             try:
                 return parse(reply.text)
             except (ValueError, ValidationError) as e:

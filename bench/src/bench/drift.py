@@ -4,11 +4,10 @@ Asked for with `bench report <run_dir> --drift <reference_dir>`, for that report
 calls, and a flag never triggers extra runs: Potential Drift asks for a look by hand.
 """
 
-from typing import NamedTuple
-
-from bench.compare import BASELINE, matched, measure, why_not_comparable
+from bench.compare import BASELINE, UNMATCHED_CELLS, matched, measure, why_not_comparable
 from bench.config import Compare, Role
-from bench.llm import read_logged_calls
+from bench.files import read_json
+from bench.llm import Served, read_logged_calls
 from bench.metrics import CONVERSATION_ROLES, Metrics, conversation_metrics
 from bench.run_folder import RunFolder, RunRecord
 
@@ -38,29 +37,23 @@ def why_no_drift_check(run: RunRecord, run_status: str, ref: RunRecord, ref_stat
     return reasons
 
 
-class Served(NamedTuple):
-    """The models and fingerprints the provider returned for one role's successful calls."""
-
-    models: tuple[str, ...]
-    fingerprints: tuple[str, ...]
-
-    def __str__(self) -> str:
-        return f"{', '.join(self.models) or '–'}; {', '.join(self.fingerprints) or '–'}"
-
-
-def served(folder: RunFolder) -> dict[Role, Served]:
-    """What served the baseline's conversations, by role. Other agents' calls don't count."""
-    calls = [
-        c for c in read_logged_calls(folder.calls_log)
-        if c.error is None and (c.conversation or "").startswith(f"{BASELINE}/")
-    ]
-    return {
-        role: Served(
-            tuple(sorted({c.returned_model for c in calls if c.role == role and c.returned_model})),
-            tuple(sorted({c.system_fingerprint for c in calls if c.role == role and c.system_fingerprint})),
-        )
-        for role in CONVERSATION_ROLES
-    }
+def served(folder: RunFolder, record: RunRecord) -> dict[Role, Served]:
+    """What served the baseline's conversations, by role; other agents' calls don't count. The agent and
+    simulator from the run's calls; the judge from its current judgements, so an earlier judging round
+    (before a `judge --all`) doesn't count."""
+    slots = [s for s in record.planned() if s.agent == BASELINE]
+    ids = {s.id for s in slots}
+    calls = [c for c in read_logged_calls(folder.calls_log) if c.error is None and c.conversation in ids]
+    by_role: dict[Role, Served] = {}
+    for role in ("agent", "user_sim"):
+        made = [c for c in calls if c.role == role]
+        by_role[role] = Served.of((c.returned_model for c in made), (c.system_fingerprint for c in made))
+    current = [s for s in slots if folder.judgement_state(s, record) == "current"]
+    judged = [read_json(folder.judgement(s)).get("served", {}) for s in current]
+    by_role["judge"] = Served.of(
+        (m for j in judged for m in j.get("models", [])), (f for j in judged for f in j.get("fingerprints", []))
+    )
+    return by_role
 
 
 def drift_section(
@@ -71,7 +64,7 @@ def drift_section(
     out = [f"## Drift check: {BASELINE} vs {reference.path.name}", "", f"Evaluation status: {status}", ""]
     reasons = why_no_drift_check(record, folder.status(record).status, ref_record, reference.status(ref_record).status)
     if reasons:
-        return out + ["No drift check:", "", *[f"- {r}" for r in reasons], ""]
+        return out + ["The drift check is not comparable (§11.4):", "", *[f"- {r}" for r in reasons], ""]
 
     compare = record.config.compare
     both: Metrics = {s._replace(agent=REFERENCE): conversation_metrics(reference, ref_record, s)
@@ -85,27 +78,28 @@ def drift_section(
         f"| Item | Reference | This run | Difference ({compare.interval:.0%} interval) | Matched slots | Flag |",
         "|---|---|---|---|---|---|",
     ]
-    flagged = []
+    flagged, uncompared = [], []
     for name in items:
         pairs = matched(both, REFERENCE, BASELINE, name)  # Pair.baseline: the reference's score; .candidate: this run's
         if not pairs:
-            out.append(f"| {name} | – | – | – | 0 | no matched slots |")
+            out.append(f"| {name} | {UNMATCHED_CELLS} | no matched slots |")
+            if name in compare.drift_items:
+                uncompared.append(f"{name} (no matched slots)")  # it could have raised a flag
             continue
-        m = measure(pairs, compare)
-        if name not in compare.drift_items:
-            flag = "not flagged (not always applied)"
-        elif drift_flag(name, m.diff, compare):
+        measured = measure(pairs, compare)
+        if drift_flag(name, measured.diff, compare):
             flag = "Potential Drift"
-            flagged.append(f"{name} ({m.diff:+.2f})")
+            flagged.append(f"{name} ({measured.diff:+.2f})")
         else:
-            flag = "–"
-        out.append(f"| {name} | {m.cells()} | {flag} |")
+            flag = "–" if name in compare.drift_items else "not flagged (not always applied)"
+        out.append(f"| {name} | {measured.cells()} | {flag} |")
 
     out += ["", "| Role | Reference served | This run served | Flag |", "|---|---|---|---|"]
-    theirs, mine = served(reference), served(folder)
+    theirs, mine = served(reference, ref_record), served(folder, record)
     for role in CONVERSATION_ROLES:
         if not theirs[role].models or not mine[role].models:
             out.append(f"| {role} | {theirs[role]} | {mine[role]} | not compared (no calls) |")
+            uncompared.append(f"{role} (no calls)")
             continue
         changed = [what for what, a, b in (("model", theirs[role].models, mine[role].models),
                                            ("fingerprint", theirs[role].fingerprints, mine[role].fingerprints)) if a != b]
@@ -113,4 +107,6 @@ def drift_section(
             flagged.append(f"{role} ({', '.join(changed)})")
         out.append(f"| {role} | {theirs[role]} | {mine[role]} | {'Potential Drift' if changed else '–'} |")
     summary = f"**Potential Drift:** {', '.join(flagged)}." if flagged else "**No Potential Drift.**"
+    if uncompared:
+        summary += f" Not compared: {', '.join(uncompared)}."  # never a quiet "no drift" for what wasn't checked
     return out + ["", summary, ""]

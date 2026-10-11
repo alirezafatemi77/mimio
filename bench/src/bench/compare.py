@@ -79,6 +79,9 @@ def difference(pairs: list[Pair]) -> float:
     return sum(p.candidate - p.baseline for p in pairs) / len(pairs)
 
 
+UNMATCHED_CELLS = "– | – | – | 0"  # `Measured.cells` for an item with no matched slots
+
+
 class Measured(NamedTuple):
     """An item over matched slots: both sides' means, the difference with its interval, and how many slots."""
 

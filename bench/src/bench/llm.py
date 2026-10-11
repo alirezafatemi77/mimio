@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, NamedTuple, Protocol, cast
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
@@ -102,6 +102,20 @@ class LoggedCall(BaseModel):
     cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     retries: int = Field(default=0, ge=0)
     error: str | None = None
+
+
+class Served(NamedTuple):
+    """The model IDs and `system_fingerprint`s the provider returned for some calls."""
+
+    models: tuple[str, ...]
+    fingerprints: tuple[str, ...]
+
+    @classmethod
+    def of(cls, models: Iterable[str | None], fingerprints: Iterable[str | None]) -> "Served":
+        return cls(tuple(sorted({m for m in models if m})), tuple(sorted({f for f in fingerprints if f})))
+
+    def __str__(self) -> str:
+        return f"{', '.join(self.models) or '–'}; {', '.join(self.fingerprints) or '–'}"
 
 
 def read_logged_calls(calls_log: Path) -> list[LoggedCall]:

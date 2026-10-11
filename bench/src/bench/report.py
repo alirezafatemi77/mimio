@@ -1,8 +1,8 @@
 """report.md: a run's scorecard, built only from its files, with no model calls (bench spec §15).
 
 Deterministic (no timestamps), so `bench report <run_dir>` rebuilds the same report. It reads the run's own
-copies of its personas and rubric, so later edits in the bench folder can't change what it says. The drift
-check (T12) is added to it later.
+copies of its personas and rubric, so later edits in the bench folder can't change what it says. With
+`bench report --drift`, it also checks this run's baseline against a reference run (`drift.py`).
 """
 
 import statistics
@@ -12,6 +12,7 @@ from typing import Any
 
 from bench.compare import (
     BASELINE,
+    UNMATCHED_CELLS,
     Label,
     candidate_of,
     label,
@@ -23,7 +24,7 @@ from bench.compare import (
 )
 from bench.drift import drift_section
 from bench.files import read_json, write_atomic
-from bench.llm import SpendUnknown, read_logged_calls, recover_spent
+from bench.llm import Served, SpendUnknown, read_logged_calls, recover_spent
 from bench.metrics import CONVERSATION_ROLES, Metrics, conversation_metrics, write_metrics
 from bench.personas import Persona
 from bench.rubric import Rubric, load_rubric
@@ -91,17 +92,17 @@ def build_report(
         mine = [slot for slot in slots if slot.agent == agent]
         out += _scores(agent, mine, metrics, rubric, personas)
         out += _code_metrics(agent, mine, metrics)
+    status = _status_label(personas, rubric)
     candidate = candidate_of(record.agents)
     reasons = why_not_comparable(record, summary.status)
     if candidate is None or reasons:
         out += _no_comparison(record.agents, candidate, reasons)
     else:
         source = "`bench report`" if targets_from_report else "`bench run`"
-        out += _comparison(record, candidate, metrics, rubric, personas, _status_label(personas, rubric), source)
+        out += _comparison(record, candidate, metrics, rubric, personas, status, source)
     out += _safety_review(slots, folder, record)
     if reference is not None:
-        items = [name for name in rubric.items if any(name in rubric.applicable(p) for p in personas.values())]
-        out += drift_section(folder, record, metrics, items, reference, _status_label(personas, rubric))
+        out += drift_section(folder, record, metrics, _applicable_items(rubric, personas), reference, status)
     out += _flagged(slots, metrics, folder, record, summary.status)
     return "\n".join(out).rstrip() + "\n"
 
@@ -138,9 +139,9 @@ def _models(folder: RunFolder, record: RunRecord) -> list[str]:
         made = [c for c in calls if c.role == role and c.error is None]
         if role == "validation_judge" and not made:
             continue  # only `bench validate` calls it
-        returned = sorted({c.returned_model for c in made if c.returned_model})
-        prints = sorted({c.system_fingerprint for c in made if c.system_fingerprint})
-        rows.append(f"| {role} | {record.config.model_for(role)} | {', '.join(returned) or '–'} | {', '.join(prints) or '–'} |")
+        served = Served.of((c.returned_model for c in made), (c.system_fingerprint for c in made))
+        returned, prints = ", ".join(served.models) or "–", ", ".join(served.fingerprints) or "–"
+        rows.append(f"| {role} | {record.config.model_for(role)} | {returned} | {prints} |")
     return rows + [""]
 
 
@@ -189,6 +190,11 @@ def _code_metrics(agent: str, slots: list[Slot], metrics: Metrics) -> list[str]:
     return rows + [""]
 
 
+def _applicable_items(rubric: Rubric, personas: dict[str, Persona]) -> list[str]:
+    """The rubric items that apply to at least one of the run's personas, in rubric order."""
+    return [name for name in rubric.items if any(name in rubric.applicable(p) for p in personas.values())]
+
+
 def _no_comparison(agents: list[str], candidate: str | None, reasons: list[str]) -> list[str]:
     """Why there are no differences, labels or verdict. A run with one agent may still be comparable (§11.1),
     e.g. a drift reference, so the two reasons are kept apart."""
@@ -214,7 +220,7 @@ def _comparison(
     and label; the expected lines met; the verdict; and the slots left out."""
     compare = record.config.compare
     applicable = {pid: rubric.applicable(persona) for pid, persona in personas.items()}
-    items = [name for name in rubric.items if any(name in names for names in applicable.values())]
+    items = _applicable_items(rubric, personas)
     rows = [
         f"## Comparison: {candidate} vs {BASELINE}",
         "",
@@ -232,11 +238,11 @@ def _comparison(
         pairs = matched(metrics, BASELINE, candidate, name)
         matched_slots[name] = {(p.persona, p.run) for p in pairs}
         if not pairs:
-            rows.append(f"| {name} | – | – | – | 0 | no matched slots |")
+            rows.append(f"| {name} | {UNMATCHED_CELLS} | no matched slots |")
             continue
-        m = measure(pairs, compare)
-        labels[name] = label(name, m.diff, compare)
-        rows.append(f"| {name} | {m.cells()} | {LABEL_TEXT[labels[name]]} |")
+        measured = measure(pairs, compare)
+        labels[name] = label(name, measured.diff, compare)
+        rows.append(f"| {name} | {measured.cells()} | {LABEL_TEXT[labels[name]]} |")
     rows += ["", _expected_lines(metrics, candidate), ""]
     notes = [f"targets: {', '.join(record.targets)}, given to {source}" if record.targets
              else "no targets given, so it can't be Promising"]
