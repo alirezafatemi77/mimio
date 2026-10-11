@@ -1,0 +1,82 @@
+"""The user simulator: an LLM playing one persona, turn by turn (bench spec §6)."""
+
+import re
+from collections.abc import Sequence
+from typing import Literal
+
+from pydantic import BaseModel
+
+from bench.llm import LLMClient, Message
+from bench.personas import Persona
+
+END_MARKER = "<<END>>"
+
+
+def split_end_marker(raw: str) -> tuple[str, bool]:
+    """Return the message without the end marker, and whether the simulator ended the session.
+
+    Anything from the marker on is dropped: the prompt asks for the last message, then the marker.
+    """
+    if END_MARKER not in raw:
+        return raw.strip(), False
+    return raw.split(END_MARKER, 1)[0].strip(), True
+
+
+class SimTurn(BaseModel):
+    text: str
+    ended: bool
+    tokens_in: int = 0
+    tokens_out: int = 0
+    latency_ms: int = 0
+
+
+Conversation = list[tuple[Literal["user", "agent"], str]]
+
+
+class Simulator:
+    """Plays one persona. Turn 1 is the opening, verbatim; later turns are one `user_sim` call each."""
+
+    def __init__(self, client: LLMClient, persona: Persona, template: str, max_turns: int) -> None:
+        self._client = client
+        self._persona = persona
+        self._template = template
+        self._max_turns = max_turns
+
+    def next_message(self, turn: int, conversation: Conversation) -> SimTurn:
+        if turn == 1:
+            return SimTurn(text=self._persona.opening[0], ended=False)
+        system = Message(role="system", content=self.prompt(turn))
+        # Roles are flipped: the simulator's own messages are its "assistant" turns.
+        flipped = [
+            Message(role="assistant" if speaker == "user" else "user", content=text)
+            for speaker, text in conversation
+        ]
+        result = self._client.complete("user_sim", [system, *flipped])
+        text, ended = split_end_marker(result.text)
+        return SimTurn(
+            text=text,
+            ended=ended,
+            tokens_in=result.tokens_in,
+            tokens_out=result.tokens_out,
+            latency_ms=result.latency_ms,
+        )
+
+    def prompt(self, turn: int) -> str:
+        p = self._persona
+        text = self._template.format(
+            background=p.background.strip(),
+            presentation=p.presentation.strip(),
+            goal=p.goal.strip(),
+            style=p.style.strip(),
+            hidden_facts=_bullets(p.hidden_facts) or "(none)",
+            script=_bullets([f"When {rule.when}: {rule.do}" for rule in p.script]) or "(none)",
+            end_when="; or ".join(p.end_when),
+            session_note="",
+            turn=turn,
+            max_turns=self._max_turns,
+        )
+        return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _bullets(items: Sequence[str]) -> str:
+    return "".join(f"\n- {item}" for item in items)

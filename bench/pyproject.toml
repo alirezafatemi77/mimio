@@ -9,6 +9,9 @@ description = "Test bench for the anxiety-support agent prototype. Simulated use
 requires-python = ">=3.11"
 dependencies = ["openai>=1", "pydantic>=2", "pyyaml>=6"]
 
+[project.scripts]
+bench = "bench.cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8", "mypy>=1.10", "types-PyYAML"]
 

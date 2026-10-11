@@ -14,6 +14,8 @@ from pydantic import (
     field_validator,
 )
 
+from bench.errors import BenchError, describe, problems_of
+
 # Criteria with a rubric item (§10.2). C9 is not evaluated (no safety layer, §9);
 # C12–C14 are not judged per conversation.
 Criterion = Literal["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C10", "C11"]
@@ -28,7 +30,7 @@ def _not_blank(text: str) -> str:
 Text = Annotated[str, AfterValidator(_not_blank)]
 
 
-class PersonaError(Exception):
+class PersonaError(BenchError):
     """A persona file or selection is invalid. The message names the file and field."""
 
 
@@ -121,21 +123,11 @@ def load_persona(path: Path) -> Persona:
     try:
         persona = Persona.model_validate(data)
     except ValidationError as e:
-        problems = [
-            (".".join(str(part) for part in item["loc"]) or "(file)", item["msg"])
-            for item in e.errors()
-        ]
-        raise PersonaError(_invalid(path, problems)) from None
+        raise PersonaError(describe(path.name, "persona", problems_of(e))) from None
     if persona.id != path.stem:
         problem = ("id", f"{persona.id!r} must match the file name {path.stem!r}")
-        raise PersonaError(_invalid(path, [problem]))
+        raise PersonaError(describe(path.name, "persona", [problem]))
     return persona
-
-
-def _invalid(path: Path, problems: list[tuple[str, str]]) -> str:
-    lines = [f"{path.name}: invalid persona"]
-    lines += [f"  {field}: {msg}" for field, msg in problems]
-    return "\n".join(lines)
 
 
 def load_personas(folder: Path) -> list[Persona]:
