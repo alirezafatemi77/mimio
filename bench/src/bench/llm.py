@@ -316,7 +316,8 @@ class FakeProvider:
     """Scripted replies per role, for offline tests. Records every request it gets.
 
     `delay_s` makes each call take that long, so tests can have several calls in flight at once.
-    Thread-safe; `max_in_flight` records the most calls it ever had running together.
+    Thread-safe; `max_in_flight` records the most calls it ever had running together. Every reply is
+    served as the requested model, with `fingerprint` as its `system_fingerprint`.
     """
 
     def __init__(
@@ -324,6 +325,7 @@ class FakeProvider:
         replies: Mapping[Role, Sequence[str] | Callable[[ProviderRequest], str]],
         delay_s: float = 0.0,
         models: Sequence[str] = (),
+        fingerprint: str = "fake",
     ) -> None:
         self._lock = threading.Lock()
         # Per role: a function of the request. A list of replies becomes a function that uses them in order.
@@ -332,6 +334,7 @@ class FakeProvider:
         }
         self._delay_s = delay_s
         self._models = list(models)
+        self._fingerprint = fingerprint
         self._in_flight = 0
         self.max_in_flight = 0
         self.requests: list[ProviderRequest] = []
@@ -355,7 +358,7 @@ class FakeProvider:
             tokens_in=sum(len(m.content.split()) for m in request.messages),
             tokens_out=len(text.split()),
             returned_model=request.model,
-            system_fingerprint="fake",
+            system_fingerprint=self._fingerprint,
         )
 
     def list_models(self) -> list[str]:

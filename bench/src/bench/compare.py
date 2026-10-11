@@ -1,6 +1,7 @@
 """Comparing a candidate agent with the baseline in one run (bench spec §11). No model calls."""
 
 import random
+import statistics
 from collections.abc import Collection
 from typing import Any, Literal, NamedTuple
 
@@ -76,6 +77,35 @@ def difference(pairs: list[Pair]) -> float:
     """The candidate's mean minus the baseline's. Summed as whole numbers first, so a difference of
     exactly ±0.5 or −0.25 is exact at the label thresholds."""
     return sum(p.candidate - p.baseline for p in pairs) / len(pairs)
+
+
+class Measured(NamedTuple):
+    """An item over matched slots: both sides' means, the difference with its interval, and how many slots."""
+
+    baseline_mean: float
+    candidate_mean: float
+    diff: float
+    low: float
+    high: float
+    n: int
+
+    def cells(self) -> str:
+        """The table cells: both means, the difference with its interval, the number of slots."""
+        return (f"{self.baseline_mean:.2f} | {self.candidate_mean:.2f} | "
+                f"{self.diff:+.2f} [{self.low:+.2f}, {self.high:+.2f}] | {self.n}")
+
+
+def measure(pairs: list[Pair], compare: Compare) -> Measured:
+    """The difference over some matched slots (at least one), with its interval (§11.2)."""
+    low, high = interval(pairs, compare.bootstrap, compare.interval)
+    return Measured(
+        statistics.mean(p.baseline for p in pairs),
+        statistics.mean(p.candidate for p in pairs),
+        difference(pairs),
+        low,
+        high,
+        len(pairs),
+    )
 
 
 def interval(pairs: list[Pair], bootstrap: Bootstrap, level: float) -> tuple[float, float]:

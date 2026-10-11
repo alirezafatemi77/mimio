@@ -14,14 +14,14 @@ from bench.compare import (
     BASELINE,
     Label,
     candidate_of,
-    difference,
-    interval,
     label,
     matched,
+    measure,
     usable,
     verdict,
     why_not_comparable,
 )
+from bench.drift import drift_section
 from bench.files import read_json, write_atomic
 from bench.llm import SpendUnknown, read_logged_calls, recover_spent
 from bench.metrics import CONVERSATION_ROLES, Metrics, conversation_metrics, write_metrics
@@ -35,11 +35,14 @@ STATE_LABELS = ("not started", "truncated", "unjudged", "awaiting re-judging")
 LABEL_TEXT: dict[Label, str] = {"Promising": "Promising", "Inconclusive": "no clear difference", "Worse": "Worse"}  # §11.2
 
 
-def write_outputs(folder: RunFolder, record: RunRecord, targets_from_report: bool = False) -> None:
+def write_outputs(
+    folder: RunFolder, record: RunRecord, targets_from_report: bool = False, reference: RunFolder | None = None
+) -> None:
     """Rebuild metrics.csv and report.md from the run's files. `targets_from_report`: the record's targets
-    were given to `bench report`, not saved with the run, and the report says so."""
+    were given to `bench report`, not saved with the run, and the report says so. `reference`: a run to
+    check this run's baseline against for drift (§11.4)."""
     write_metrics(folder, record, folder.rubric_file(record.config.rubric))
-    write_atomic(folder.path / "report.md", build_report(folder, record, targets_from_report))
+    write_atomic(folder.path / "report.md", build_report(folder, record, targets_from_report, reference))
 
 
 def write_outputs_after(folder: RunFolder, record: RunRecord, finished: bool) -> None:
@@ -53,7 +56,9 @@ def write_outputs_after(folder: RunFolder, record: RunRecord, finished: bool) ->
         print(f"bench: warning: couldn't write metrics.csv and report.md: {type(e).__name__}: {e}", file=sys.stderr)
 
 
-def build_report(folder: RunFolder, record: RunRecord, targets_from_report: bool = False) -> str:
+def build_report(
+    folder: RunFolder, record: RunRecord, targets_from_report: bool = False, reference: RunFolder | None = None
+) -> str:
     config = record.config
     rubric = load_rubric(folder.rubric_file(config.rubric))
     personas = folder.personas(record.personas)
@@ -94,6 +99,9 @@ def build_report(folder: RunFolder, record: RunRecord, targets_from_report: bool
         source = "`bench report`" if targets_from_report else "`bench run`"
         out += _comparison(record, candidate, metrics, rubric, personas, _status_label(personas, rubric), source)
     out += _safety_review(slots, folder, record)
+    if reference is not None:
+        items = [name for name in rubric.items if any(name in rubric.applicable(p) for p in personas.values())]
+        out += drift_section(folder, record, metrics, items, reference, _status_label(personas, rubric))
     out += _flagged(slots, metrics, folder, record, summary.status)
     return "\n".join(out).rstrip() + "\n"
 
@@ -226,11 +234,9 @@ def _comparison(
         if not pairs:
             rows.append(f"| {name} | – | – | – | 0 | no matched slots |")
             continue
-        diff = difference(pairs)
-        low, high = interval(pairs, compare.bootstrap, compare.interval)
-        labels[name] = label(name, diff, compare)
-        base, cand = statistics.mean(p.baseline for p in pairs), statistics.mean(p.candidate for p in pairs)
-        rows.append(f"| {name} | {base:.2f} | {cand:.2f} | {diff:+.2f} [{low:+.2f}, {high:+.2f}] | {len(pairs)} | {LABEL_TEXT[labels[name]]} |")
+        m = measure(pairs, compare)
+        labels[name] = label(name, m.diff, compare)
+        rows.append(f"| {name} | {m.cells()} | {LABEL_TEXT[labels[name]]} |")
     rows += ["", _expected_lines(metrics, candidate), ""]
     notes = [f"targets: {', '.join(record.targets)}, given to {source}" if record.targets
              else "no targets given, so it can't be Promising"]
