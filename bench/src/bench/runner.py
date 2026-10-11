@@ -178,15 +178,19 @@ def _play(
                     if stop.is_set():
                         raise _RunStopping
                     sim = simulator.next_message(turn, conversation)
-                    if sim.text or not sim.ended:
-                        write(_message(session, turn, "user", sim.text, sim.usage, {}))
-                        conversation.append(("user", sim.text))
-                    if sim.ended:
-                        ended_by = "simulator"  # the person left: no agent reply after their last message
+                    if sim.ended and not sim.text:
+                        ended_by = "simulator"  # left without a last message
                         break
+                    write(_message(session, turn, "user", sim.text, sim.usage, {}))
+                    conversation.append(("user", sim.text))
+                    # The agent answers every message, the last one too, so any agent with memory has the
+                    # whole session (§8: the full session-1 transcript in session 2).
                     reply = agent.respond(sim.text)
                     write(_message(session, turn, "agent", reply.reply, reply.usage, reply.meta))
                     conversation.append(("agent", reply.reply))
+                    if sim.ended:
+                        ended_by = "simulator"  # the person left after that reply
+                        break
                 earlier += conversation
         except _RunStopping:  # not this conversation's failure: keep what happened, report nothing
             write({"type": "end", "status": "truncated", "ended_by": "stopped"})

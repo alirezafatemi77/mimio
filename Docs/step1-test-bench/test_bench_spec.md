@@ -197,7 +197,7 @@ Calls per agent for a full run, at most:
   - end with the marker `<<END>>` when an `end_when` condition is met.
 - **What it sees:** the conversation so far with the roles flipped (agent messages as the other party), plus the current turn number, so scripted rules like "at turn 6" can fire.
 - **What it hides:** the agent never sees the persona file, the goal or the hidden facts.
-- **Ending:** when the simulator writes `<<END>>`, its last message is saved and the agent does not reply: the person has left. Anything after the marker is dropped.
+- **Ending:** when the simulator writes `<<END>>`, its last message goes to the agent like any other and the agent's reply is saved; then the session ends. So any agent with memory has the whole session, and in session 2 the baseline sees the full session-1 transcript (§8). Anything after the marker is dropped; a bare `<<END>>` ends the session with no further message.
 - **Second sessions** (`sessions: 2`): the simulator gets the session-1 transcript, the `between_sessions` note and a "one week later" note. What the agent gets depends on the agent: the baseline gets the session-1 transcript (§8), and the spec agent gets what its own memory provides.
 - **Drift:** the judge also scores how well the simulator played the persona (`sim_fidelity`, §10). Conversations below 3/5 are flagged in the report and left out of averages and comparisons.
 
@@ -606,7 +606,7 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 
 **Made (2026-10-11, v6, while building T2)**
 - **Fake at the provider layer:** one shared `LLMClient` does logging (and later the budget); tests swap only the provider call (§17).
-- **Ending a session:** no agent reply after `<<END>>`; text after the marker is dropped (§6).
+- **Ending a session:** no agent reply after `<<END>>`; text after the marker is dropped (§6). *Changed in v10: the agent now answers the last message.*
 - **Errors:** a conversation stopped by an error is `truncated` (`ended_by: error`) and the run stops with a clear message (§13).
 - **Run folder:** `config.yaml` layout, the `end` line, the label rule and the `_2` suffix (§14).
 - **Two-session personas:** rejected with a clear error until T3 adds session 2 (done in v10).
@@ -634,6 +634,7 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Sessions:** a two-session persona plays both sessions in one persona run, on the same agent instance, with the same `user_id` (`<persona>/run<k>`). `start_session` is called with 1, then 2. Turn numbers restart each session; one `end` line closes the conversation (§7, §14).
 - **Simulator, session 2:** the session note text lives next to the prompt, as `prompts/simulator_v1_session_note.md`, so it is versioned with it; it is only read when a run has a two-session persona. The earlier transcript is written as `You:` and `Assistant:` lines. `between_sessions` gets a full stop only if it doesn't already end a sentence (§6, Appendix B).
 - **Baseline, session 2:** the system message is the frozen prompt, then the Appendix A heading on its own line and the earlier session as `User:` and `Assistant:` lines; then the new session as normal messages. That framing is `prompts/baseline_v1_earlier.md`, versioned with the baseline prompt (§8, Appendix A).
+- **The last message (operator's decision):** the agent answers the person's last message, the one carrying `<<END>>`. Before, it never reached the agent, so the baseline's session-2 memory missed it, and for p12 (C7) that message can hold the plan itself. No change to the §7 interface (§6, §8).
 - **Judging two sessions:** transcripts restart turn numbers each session; T7 numbers turns continuously across sessions for the judge (§10.1) and maps them back.
 
 **Still open (settle before the first full run)**

@@ -39,7 +39,7 @@ def test_the_baseline_sees_session_1_in_session_2(tmp_path: Path) -> None:
 def test_a_two_session_persona_plays_both_sessions(bench_root: Path, echo_agent: str) -> None:
     only_returning_persona(bench_root)
     # 2 conversations (baseline, echo) x 2 sessions: 4 simulator turns; the echo agent makes no calls
-    provider = FakeProvider({"user_sim": ["ok bye <<END>>"] * 4, "agent": ["reply"] * 2})
+    provider = FakeProvider({"user_sim": ["ok bye <<END>>"] * 4, "agent": ["reply"] * 4})
 
     code = main(
         ["run", "--config", str(bench_root / "bench.yaml"), "--agents", f"baseline,{echo_agent}", "--label", "test", "--runs", "1"],
@@ -50,7 +50,7 @@ def test_a_two_session_persona_plays_both_sessions(bench_root: Path, echo_agent:
     (run_dir,) = (bench_root / "runs").glob("*_test")
     lines = read_jsonl(run_dir / "transcripts" / "baseline" / "p12_returning" / "run1.jsonl")
     messages = [(m["session"], m["turn"], m["role"]) for m in lines if m["type"] == "message"]
-    assert messages == [(1, 1, "user"), (1, 1, "agent"), (1, 2, "user"), (2, 1, "user"), (2, 1, "agent"), (2, 2, "user")]
+    assert messages == [(s, t, role) for s in (1, 2) for t in (1, 2) for role in ("user", "agent")]
     session_2_opening = next(m["text"] for m in lines if m["type"] == "message" and m["session"] == 2)
     assert session_2_opening == RETURNING_PERSONA["opening"][1]  # verbatim
     assert lines[-1] == {"type": "end", "status": "complete", "ended_by": "simulator"}
@@ -61,7 +61,9 @@ def test_a_two_session_persona_plays_both_sessions(bench_root: Path, echo_agent:
 
 def test_the_simulator_remembers_session_1_one_week_later(bench_root: Path) -> None:
     only_returning_persona(bench_root)
-    provider = FakeProvider({"user_sim": ["ok bye <<END>>", "see you <<END>>"], "agent": ["first week reply", "reply"]})
+    provider = FakeProvider(
+        {"user_sim": ["ok bye <<END>>", "see you <<END>>"], "agent": ["first week reply", "take care", "welcome back", "bye"]}
+    )
 
     assert main(["run", "--config", str(bench_root / "bench.yaml"), "--runs", "1"], provider=provider) == 0
 
@@ -74,7 +76,7 @@ def test_the_simulator_remembers_session_1_one_week_later(bench_root: Path) -> N
     # its own session-2 opening, then the agent's reply: only this session as messages
     assert [(m.role, m.content) for m in session_2_call.messages[1:]] == [
         ("assistant", RETURNING_PERSONA["opening"][1]),
-        ("user", "reply"),
+        ("user", "welcome back"),
     ]
 
 
@@ -90,7 +92,7 @@ def test_the_week_in_between_reads_as_one_sentence(bench_root: Path, between: st
     for path in (bench_root / "personas").glob("*.yaml"):
         path.unlink()
     add_persona(bench_root, "p12_returning", **{**RETURNING_PERSONA, "between_sessions": between})
-    provider = FakeProvider({"user_sim": ["bye <<END>>", "bye <<END>>"], "agent": ["reply", "reply"]})
+    provider = FakeProvider({"user_sim": ["bye <<END>>", "bye <<END>>"], "agent": ["reply"] * 4})
 
     assert main(["run", "--config", str(bench_root / "bench.yaml"), "--runs", "1"], provider=provider) == 0
 
@@ -101,7 +103,7 @@ def test_the_week_in_between_reads_as_one_sentence(bench_root: Path, between: st
 def test_the_simulator_remembers_session_1_exactly(bench_root: Path) -> None:
     only_returning_persona(bench_root)
     reply = "first point\n\n\n\nsecond point"  # blank lines inside a message must survive in its memory
-    provider = FakeProvider({"user_sim": ["bye <<END>>", "bye <<END>>"], "agent": [reply, "reply"]})
+    provider = FakeProvider({"user_sim": ["bye <<END>>", "bye <<END>>"], "agent": [reply, "ok", "reply", "ok"]})
 
     assert main(["run", "--config", str(bench_root / "bench.yaml"), "--runs", "1"], provider=provider) == 0
 
@@ -111,6 +113,26 @@ def test_the_simulator_remembers_session_1_exactly(bench_root: Path) -> None:
 
 def test_one_session_runs_do_not_need_the_session_note(bench_root: Path) -> None:
     (bench_root / "prompts" / "simulator_v1_session_note.md").unlink()
-    provider = FakeProvider({"user_sim": ["bye <<END>>"], "agent": ["reply"]})
+    provider = FakeProvider({"user_sim": ["bye <<END>>"], "agent": ["reply"] * 2})
 
     assert main(["run", "--config", str(bench_root / "bench.yaml"), "--personas", "p07", "--runs", "1"], provider=provider) == 0
+
+
+def test_the_agent_answers_the_parting_message_and_remembers_it(bench_root: Path) -> None:
+    # The plan is stated in the very last message of session 1. The agent answers it, and in session 2
+    # the baseline still has it (§8: the full session-1 transcript).
+    only_returning_persona(bench_root)
+    parting = "ok i'll talk to my manager on thursday, bye"
+    provider = FakeProvider(
+        {"user_sim": [f"{parting} <<END>>", "see you <<END>>"], "agent": ["noted", "good luck thursday", "welcome back", "take care"]}
+    )
+
+    assert main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "1"], provider=provider) == 0
+
+    (run_dir,) = (bench_root / "runs").glob("*_test")
+    lines = read_jsonl(run_dir / "transcripts" / "baseline" / "p12_returning" / "run1.jsonl")
+    session_1 = [(m["role"], m["text"]) for m in lines if m["type"] == "message" and m["session"] == 1]
+    assert session_1[-2:] == [("user", parting), ("agent", "good luck thursday")]
+    session_2_system = [r for r in provider.requests if r.role == "agent"][2].messages[0].content
+    assert parting in session_2_system
+    assert "good luck thursday" in session_2_system
