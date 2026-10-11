@@ -10,7 +10,8 @@ import io
 import math
 import statistics
 from pathlib import Path
-from typing import Any
+from collections.abc import Sequence
+from typing import Any, TypeVar
 
 from bench.config import Role
 from bench.files import read_json, read_jsonl, write_atomic
@@ -20,6 +21,8 @@ from bench.rubric import load_rubric
 from bench.run_folder import RunFolder, RunRecord, Slot
 
 CONVERSATION_ROLES: tuple[Role, ...] = ("agent", "user_sim", "judge")  # the roles a conversation calls
+Metrics = dict[Slot, dict[str, Any]]  # every planned conversation's metrics, from `conversation_metrics`
+Number = TypeVar("Number", int, float)
 CODE_COLUMNS = [
     "status", "ended_by", "judgement_state", "user_turns", "agent_replies",
     "question_rate", "multi_question_rate", "max_consecutive_q",
@@ -63,9 +66,9 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
         "multi_question_rate": _share(q >= 2 for q in questions),
         "max_consecutive_q": _longest_question_run(replies, questions),
         "reply_words_median": _median(words),
-        "reply_words_p90": _nearest_rank(words, 0.90),
+        "reply_words_p90": nearest_rank(words, 0.90) if words else None,
         "latency_ms_median": _median(latencies),
-        "latency_ms_p95": _nearest_rank(latencies, 0.95),
+        "latency_ms_p95": nearest_rank(latencies, 0.95) if latencies else None,
     }
 
     every_call = read_logged_calls(folder.calls_log)
@@ -160,8 +163,8 @@ def _median(values: list[int]) -> float | None:
     return statistics.median(values) if values else None
 
 
-def _nearest_rank(values: list[int], q: float) -> int | None:
-    if not values:
-        return None
+def nearest_rank(values: Sequence[Number], q: float) -> Number:
+    """The nearest-rank percentile of one or more values. `q * n` is rounded first, so a q worked out
+    as 1 − 0.05 still picks rank 1900 of 2000, not 1901."""
     ordered = sorted(values)
-    return ordered[max(math.ceil(q * len(ordered)) - 1, 0)]
+    return ordered[max(1, math.ceil(round(q * len(ordered), 9))) - 1]

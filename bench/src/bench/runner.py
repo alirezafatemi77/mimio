@@ -23,8 +23,9 @@ from bench.simulator import Conversation, Simulator
 
 def resolve_selection(
     config: Config, root: Path, agent_names: list[str], persona_ids: list[str] | None, runs: int | None
-) -> tuple[Config, list[Persona]]:
-    """Check agents and prices, load and select personas, and put `--runs` into the config.
+) -> tuple[Config, list[Persona], bool]:
+    """Check agents and prices, load and select personas, and put `--runs` into the config. Also returns
+    whether the selection is the whole persona folder (§11.1).
 
     Shared by `run` and `run --dry-run`.
     """
@@ -36,10 +37,9 @@ def resolve_selection(
     unpriced = config.unpriced_models()
     if unpriced:
         raise BenchError(f"no price in prices_usd_per_mtok for: {', '.join(unpriced)}")
-    personas = load_personas(root / "personas")
-    if persona_ids:
-        personas = select_personas(personas, persona_ids)
-    return config, personas
+    every_persona = load_personas(root / "personas")
+    personas = select_personas(every_persona, persona_ids) if persona_ids else every_persona
+    return config, personas, len(personas) == len(every_persona)
 
 
 def run_bench(
@@ -50,12 +50,13 @@ def run_bench(
     runs: int | None,
     label: str,
     provider: Provider,
+    targets: tuple[str, ...] = (),
 ) -> Path:
     """Play every selected persona x run x agent, `run.concurrency` at a time. Returns the run folder."""
-    config, personas = resolve_selection(config, root, agent_names, persona_ids, runs)
+    config, personas, full_set = resolve_selection(config, root, agent_names, persona_ids, runs)
 
     folder = RunFolder.create(root / "runs", label)
-    record = RunRecord(config, agent_names, [p.id for p in personas])
+    record = RunRecord(config, agent_names, [p.id for p in personas], targets=targets, full_persona_set=full_set)
     folder.write_record(record, label)
     folder.snapshot_personas(personas, root / "personas")  # later judging uses exactly these
     folder.snapshot_rubric(config.rubric)  # the report reads its status as it was when judged

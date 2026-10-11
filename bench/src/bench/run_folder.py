@@ -50,6 +50,8 @@ class RunRecord(NamedTuple):
     agents: list[str]
     personas: list[str]
     round: int = 1
+    targets: tuple[str, ...] = ()  # the criteria the candidate's mechanism targets (§11.3), from `run --targets`
+    full_persona_set: bool = False  # every persona in the persona folder when the run was made (§11.1)
 
     def judgement_stamp(self) -> dict[str, Any]:
         """What every current judgement must record: the rubric, the judge prompts and the round."""
@@ -113,7 +115,13 @@ class RunFolder:
     # --- the record ---------------------------------------------------------------
 
     def write_record(self, record: RunRecord, label: str) -> None:
-        selection = {"agents": record.agents, "personas": record.personas, "label": label}
+        selection = {
+            "agents": record.agents,
+            "personas": record.personas,
+            "full_persona_set": record.full_persona_set,
+            "targets": list(record.targets),
+            "label": label,
+        }
         self._write_yaml(
             {
                 "git": git_state(),
@@ -130,8 +138,14 @@ class RunFolder:
             config = Config.model_validate(saved["config"])
         except ValidationError as e:
             raise BenchError(f"{self.config_file}: {exception_text(e, limit=300)}") from None
+        selection = saved["selection"]
         return RunRecord(
-            config, saved["selection"]["agents"], saved["selection"]["personas"], saved.get("judgement_round", 1)
+            config,
+            selection["agents"],
+            selection["personas"],
+            saved.get("judgement_round", 1),
+            targets=tuple(selection.get("targets", [])),
+            full_persona_set=selection.get("full_persona_set", False),
         )
 
     def log_judging(self, record: RunRecord, rejudge_all: bool) -> None:

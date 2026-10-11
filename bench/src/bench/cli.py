@@ -5,12 +5,14 @@ import sys
 from pathlib import Path
 
 from bench.check_models import check_models
+from bench.compare import check_targets
 from bench.config import load_config
 from bench.dry_run import dry_run_report
 from bench.errors import BenchError
 from bench.llm import Provider, real_provider
 from bench.rejudge import judge_run
 from bench.report import write_outputs
+from bench.rubric import load_rubric, rubric_path
 from bench.run_folder import RunFolder, RunSummary
 from bench.runner import resolve_selection, run_bench
 
@@ -26,6 +28,7 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     run.add_argument("--personas", help="comma-separated short or full IDs (default: all)")
     run.add_argument("--runs", type=int, help="runs per persona (default: from config)")
     run.add_argument("--label", default="dev")
+    run.add_argument("--targets", help="comma-separated criteria the candidate targets, e.g. C1,C3 (§11.3)")
     run.add_argument("--dry-run", action="store_true", help="print call counts and an upper-bound cost; no API calls")
     commands.add_parser(
         "check-models", parents=[shared], help="confirm the configured models exist, have prices and answer"
@@ -38,6 +41,7 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     judge.add_argument("--force", action="store_true", help="judge even if cost.json says the run is still running")
     report_cmd = commands.add_parser("report", help="rebuild a run's metrics.csv and report.md from its files (no calls)")
     report_cmd.add_argument("run_dir", type=Path)
+    report_cmd.add_argument("--targets", help="judge the verdict by these criteria instead of the run's own")
     args = parser.parse_args(argv)
 
     try:
@@ -47,7 +51,10 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
         if args.command == "report":
             folder = RunFolder(args.run_dir.resolve())
             record = folder.load_record()
-            write_outputs(folder, record)
+            if args.targets is not None:
+                rubric = load_rubric(folder.rubric_file(record.config.rubric))
+                record = record._replace(targets=check_targets(_split_names(args.targets), rubric))
+            write_outputs(folder, record, targets_from_report=args.targets is not None)
             print(f"{folder.status(record).describe()}\nWrote {folder.path / 'report.md'} and metrics.csv")
             return 0
         config = load_config(args.config)
@@ -55,8 +62,9 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
         if args.command == "run":
             agents = _split_names(args.agents)
             persona_ids = _split_names(args.personas) if args.personas else None
+            targets = check_targets(_split_names(args.targets or ""), load_rubric(rubric_path(root, config.rubric)))
             if args.dry_run:
-                resolved, personas = resolve_selection(config, root, agents, persona_ids, args.runs)
+                resolved, personas, _ = resolve_selection(config, root, agents, persona_ids, args.runs)
                 print(dry_run_report(resolved, root, agents, personas))
                 return 0
         provider = provider or real_provider(config)
@@ -72,6 +80,7 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
             runs=args.runs,
             label=args.label,
             provider=provider,
+            targets=targets,
         )
     except BenchError as e:
         print(f"bench: {e}", file=sys.stderr)

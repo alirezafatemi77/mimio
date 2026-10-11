@@ -90,7 +90,9 @@ def test_one_conversation_writes_a_complete_run_folder(bench_root: Path) -> None
     assert saved["config"]["rubric"] == "v1"
     assert saved["config"]["run"]["persona_set"] == "v1"
     assert saved["config"]["run"]["runs_per_persona"] == 1  # --runs is resolved into the config
-    assert saved["selection"] == {"agents": ["baseline"], "personas": ["p07_reassurance"], "label": "test"}
+    assert saved["selection"] == {
+        "agents": ["baseline"], "personas": ["p07_reassurance"], "full_persona_set": True, "targets": [], "label": "test"
+    }
     assert saved["git"]["commit"]
 
     # the transcript: opening verbatim, <<END>> stripped, the agent answers the last message too
