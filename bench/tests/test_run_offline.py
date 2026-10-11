@@ -26,7 +26,7 @@ def run_bench(root: Path, provider: FakeProvider, *args: str) -> Path:
 
 def scripted() -> FakeProvider:
     return FakeProvider(
-        {"judge": good_judge, 
+        {"judge": good_judge,
             "user_sim": ["what should i do then", "ok thanks, that helps <<END>>"],
             "agent": ["reply one", "reply two", "reply three"],
         }
@@ -195,7 +195,7 @@ def test_unknown_agent_or_persona_is_an_error_naming_it(
 
 def test_each_persona_run_gets_a_fresh_agent(bench_root: Path) -> None:
     provider = FakeProvider(
-        {"judge": good_judge, 
+        {"judge": good_judge,
             "user_sim": ["run one ends <<END>>", "run two ends <<END>>"],
             "agent": ["first run reply", "second run reply", "answer", "answer"],
         }

@@ -16,7 +16,7 @@ HEADING = "Earlier conversation with this person, one week ago"
 
 def test_the_baseline_sees_session_1_in_session_2(tmp_path: Path) -> None:
     config = load_config(BENCH / "bench.yaml")
-    provider = FakeProvider({"judge": good_judge, "agent": ["glad you wrote", "that's good to hear"]})
+    provider = FakeProvider({"agent": ["glad you wrote", "that's good to hear"]})
     agent = BaselineAgent(LLMClient(config, provider, tmp_path / "calls.jsonl"), config, BENCH / "prompts")
 
     agent.start_session("p12/run1", 1)

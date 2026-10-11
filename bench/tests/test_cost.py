@@ -83,7 +83,7 @@ def test_cost_json_never_stays_running(bench_root: Path, capsys: pytest.CaptureF
     # A failure after the run folder exists but before any conversation (here: a missing prompt).
     (bench_root / "prompts" / "simulator_v1.md").unlink()
 
-    code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test"], provider=FakeProvider({"judge": good_judge, }))
+    code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test"], provider=FakeProvider({}))
 
     assert code != 0
     (run_dir,) = (bench_root / "runs").glob("*_test")

@@ -43,8 +43,9 @@ def test_dry_run_counts_calls_without_calling_anything(bench_root: Path, capsys:
     # p07 has 1 session; 2 runs; max_turns 16: 16 agent calls and 15 simulator calls per session (§5.3).
     assert calls_for(out, "agent") == 32
     assert calls_for(out, "user_sim") == 30
-    # judged once per conversation: p07's 4 always-items + the expected lines + fidelity = 6 per run
-    assert calls_for(out, "judge") == 12
+    # judged once per conversation: p07's 4 always-items + the expected lines + fidelity = 6 per run,
+    # and each may be retried once, so at most 24
+    assert calls_for(out, "judge") == 24
     assert not (bench_root / "runs").exists()
 
 

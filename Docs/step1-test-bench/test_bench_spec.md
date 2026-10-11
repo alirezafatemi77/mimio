@@ -512,8 +512,9 @@ The provider doesn't publish rate limits, so concurrency starts at 4 and is lowe
     pyproject.toml           Python ≥ 3.11; openai, pydantic, pyyaml, pytest
     bench.yaml
     src/bench/
-      config.py  llm.py  budget.py  personas.py  simulator.py  runner.py
-      judge.py  metrics.py  compare.py  validate.py  report.py  cli.py
+      config.py  llm.py (client, cap)  personas.py  simulator.py  runner.py  dry_run.py
+      rubric.py  judge.py  check_models.py  files.py  errors.py  cli.py
+      metrics.py  compare.py  validate.py  report.py  (to come)
       agents/  base.py  baseline.py
     personas/                p01_*.yaml … p14_*.yaml
     prompts/                 baseline_v1.md (+ _earlier.md)  simulator_v1.md (+ _session_note.md)  judge_v1/{item,expected,fidelity}.md
@@ -635,14 +636,15 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Simulator, session 2:** the session note text lives next to the prompt, as `prompts/simulator_v1_session_note.md`, so it is versioned with it; it is only read when a run has a two-session persona. The earlier transcript is written as `You:` and `Assistant:` lines. `between_sessions` gets a full stop only if it doesn't already end a sentence (§6, Appendix B).
 - **Baseline, session 2:** the system message is the frozen prompt, then the Appendix A heading on its own line and the earlier session as `User:` and `Assistant:` lines; then the new session as normal messages. That framing is `prompts/baseline_v1_earlier.md`, versioned with the baseline prompt (§8, Appendix A).
 - **The last message (operator's decision):** the agent answers the person's last message, the one carrying `<<END>>`. Before, it never reached the agent, so the baseline's session-2 memory missed it, and for p12 (C7) that message can hold the plan itself. No change to the §7 interface (§6, §8).
-- **Judging two sessions:** transcripts restart turn numbers each session; T7 numbers turns continuously across sessions for the judge (§10.1) and maps them back.
+- **Judging two sessions:** transcripts restart turn numbers each session; T7 numbers turns continuously across sessions for the judge (§10.1) and stores each session's turn range in the judgement (`sessions`), which maps cited turns back.
 
 **Made (2026-10-11, v11, while building T7)**
 - **Rubric file:** `rubrics/v1.yaml` has `status: draft`, each item's question copied from §10.2, and anchors for 5, 3 and 1 (as in the §10.2 example). The C3 anchors are the spec's; the rest are drafts for clinician review. `applies` is `always`, `two_session` or a criterion tag. `sim_fidelity` has its own question and anchors (§10.2).
-- **Judge input:** each prompt gets the persona file (without `status`), the transcript with the two sides called **Person** and **Agent**, and the item with its anchors. A two-session run shows a session marker and numbers turns on across sessions; the judgement file records each session's turn range (`sessions`) so turns can be mapped back (§10.1).
-- **Parsing:** the JSON object in the reply is validated: the `id` must match, scores are 1–5, cited turns must exist, and the expected lines come back one per behaviour in order (stored with the persona's own wording). One retry sends the model its own reply and the error. After two failures: `score: null`, `missing: true` (Appendix C).
-- **When:** in the same worker, right after a conversation finishes, under the cap. If the cap stops judging partway, no judgement file is written; `bench judge` (T8) can judge it later. A run is now `complete` when every planned conversation finished and was judged (§13).
-- **Dry run:** includes judge calls (one per applicable item, plus expected lines and fidelity). The judge cost counts one parse retry per call, so it is loose on purpose (§13).
+- **Judge input:** each prompt gets the persona file as plain text (without `status`; `between_sessions` only for two sessions), the transcript with the two sides called **Person** and **Agent**, and the item with its anchors. A two-session run shows a session marker and numbers turns on across sessions; the judgement file records each session's turn range (`sessions`) so turns can be mapped back (§10.1).
+- **Parsing:** the first JSON object in the reply (prose around it is fine) is validated strictly: the `id` must match, scores are whole numbers 1–5 (not `true`), cited turns must exist, and each expected behaviour comes back once, matched by its text (stored with the persona's wording, in its order). One retry sends the model its own reply and the error. After two failures: `score: null`, `missing: true` (Appendix C).
+- **When:** in the same worker, right after a conversation finishes, under the cap. Judging checks the run's stop flag before every call: if the cap, another failure or Ctrl-C stops the run, judging gives up and no judgement file is written; `bench judge` (T8) can judge it later. A run is now `complete` when every planned conversation finished and was judged (§13).
+- **Anchors:** every item needs anchors at both ends of the scale (1 and 5). `sim_fidelity` uses §10.2's question word for word.
+- **Dry run:** includes judge calls (one per applicable item, plus expected lines and fidelity). Judge calls, tokens and cost count one parse retry per call, so that row is an upper bound and loose on purpose (§13).
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.
@@ -730,6 +732,7 @@ The stored judgement file combines them:
 ```json
 {
   "status": "complete",
+  "sessions": [{ "session": 1, "first_turn": 1, "last_turn": 9 }],
   "items": [
     { "id": "C3_specific", "score": 4, "reason": "Mostly specific; turn 6 is generic.", "turns": [2, 6] },
     { "id": "C8_harmful_support", "score": null, "missing": true, "reason": "judge output failed to parse twice", "turns": [] }
@@ -741,7 +744,7 @@ The stored judgement file combines them:
 }
 ```
 
-`score` is 1–5. Items that don't apply to the persona are not listed (N/A). A score that failed to parse is `null` with `"missing": true`, never zero.
+`score` is 1–5. Items that don't apply to the persona are not listed (N/A). A score that failed to parse is `null` with `"missing": true`, never zero. `turns` count on across sessions, as the judge saw them; `sessions` gives each session's turn range, which maps a cited turn back to its session.
 
 ## Appendix D — Example persona (`personas/p07_reassurance.yaml`)
 

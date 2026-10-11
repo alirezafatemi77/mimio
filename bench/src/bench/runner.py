@@ -15,10 +15,11 @@ from bench.agents import check_agent_names, make_agent
 from bench.agents.base import Agent, Usage
 from bench.config import Config
 from bench.errors import BenchError, exception_text
-from bench.judge import Judge, load_judge_prompts
+from bench.files import read_prompt
+from bench.judge import Judge, Stopped, load_judge_prompts
 from bench.llm import BudgetExhausted, LLMClient, Provider, RunStatus
 from bench.personas import Persona, load_personas, select_personas
-from bench.rubric import load_rubric
+from bench.rubric import load_rubric, rubric_path
 from bench.simulator import Conversation, Simulator
 
 
@@ -61,7 +62,7 @@ def run_bench(
     client = LLMClient(config, provider, run_dir / "calls.jsonl", run_dir / "cost.json")  # writes cost.json
     status: RunStatus = "incomplete"
     try:
-        rubric = load_rubric(root / "rubrics" / f"{config.rubric}.yaml")
+        rubric = load_rubric(rubric_path(root, config.rubric))
         judge = Judge(client, rubric, load_judge_prompts(root, config.prompts.judge))
         prompts = SimulatorPrompts(
             template=read_prompt(root, config.prompts.simulator),
@@ -114,8 +115,10 @@ def _play_all(
             user_id = f"{persona.id}/run{k}"  # the same in every session, so an agent can recognise a returning user
             if _play(agent, simulator, transcript, user_id, persona.sessions, config.run.max_turns, stop):
                 # judged as soon as it finishes, under the cap; a truncated conversation never is
-                judge.judge(persona, transcript, run_dir / "judgements" / f"{conversation_id}.json")
+                judge.judge(persona, transcript, run_dir / "judgements" / f"{conversation_id}.json", stop)
                 judged.append(conversation_id)
+        except Stopped:  # the run is stopping: judging gave up, the conversation stays unjudged
+            pass
         except Exception as e:
             stop.set()
             failures.append(f"{conversation_id}: {exception_text(e)}")
@@ -152,13 +155,6 @@ def _play_all(
 class SimulatorPrompts(NamedTuple):
     template: str
     note_template: str  # session 2's note; empty when no persona has a second session
-
-
-def read_prompt(root: Path, name: str) -> str:
-    path = root / "prompts" / f"{name}.md"
-    if not path.is_file():
-        raise BenchError(f"prompt not found: {path}")
-    return path.read_text(encoding="utf-8")
 
 
 class _RunStopping(Exception):
