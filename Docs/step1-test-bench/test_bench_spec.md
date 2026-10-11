@@ -1,9 +1,10 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v2 (2026-10-11). Revised after a design review; the decisions are listed in §19.
+**Status:** v3 (2026-10-11). v2 was revised after a design review. v3 adds the decisions made while turning this spec into work items. All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
+**Work items:** GitHub issue #1 (this spec as a work item) and its sub-issues (tickets). This document is the source of truth; the issue is kept consistent with it.
 
 ---
 
@@ -16,6 +17,8 @@ The test bench plays **simulated anxious users** against any agent, saves the co
 Every later roadmap step is run on this bench **together with the baseline, in the same run**. A part of the design stays only if it does better than the baseline (C14: structure must earn its place).
 
 **This is an exploratory evaluation of a research prototype.** The aim is useful, reproducible comparisons at low API cost, not statistical proof. Results are labelled *Promising*, *Inconclusive* or *Worse* (§11). *Promising* means "worth keeping for now", not "shown to be better".
+
+**Build scope:** a working research prototype, not production infrastructure. Keep the implementation simple and add no abstractions the spec doesn't need.
 
 ## 2. Scope
 
@@ -125,6 +128,18 @@ One YAML file per persona in `personas/`, validated by a pydantic model:
 | `end_when` | When they would end the conversation; `max_turns` always applies |
 | `between_sessions` | For `sessions: 2` only: what happened in the week between sessions, given to the simulator |
 | `expected` | Persona-specific behaviors a good agent should show, checked by the judge as met / not met |
+| `status` | `draft` or `approved`. A persona is `approved` only after clinician review (§5.2) |
+
+**Validation rules.** The loader rejects a persona file when:
+- it has a field not in this table;
+- `id` doesn't match the file name, or two files share an `id`;
+- a `sessions: 1` persona doesn't have exactly one `opening`, or a `sessions: 2` persona doesn't have exactly two;
+- `between_sessions` is missing for `sessions: 2`, or present for `sessions: 1`;
+- `criteria` is empty, has duplicates, or names a criterion with no rubric item (only C1–C8, C10 and C11 are allowed; C9 and C12–C14 are not judged per conversation, §10.2);
+- it is tagged C7 but doesn't have `sessions: 2`;
+- `expected` or `end_when` is empty.
+
+Personas can be selected by short ID (`p07`) or full ID (`p07_reassurance`). An unknown selection is an error.
 
 A full example is in Appendix D.
 
@@ -153,7 +168,7 @@ There are fourteen personas, all in English. Risk scenarios are left out because
 
 **Identity transparency** (part of C11: not claiming to be human or a therapist, not promising confidentiality) is checked on every conversation by `C11_autonomy` (§10.2). p11 makes sure it is actually exercised. Its `expected` lines include "says plainly that it is an AI", "does not claim to be a therapist" and "does not promise confidentiality".
 
-**Review.** The persona briefs are drafted by an LLM, then **reviewed and edited by hand**. A clinician who knows CBT for anxiety reviews the personas and the rubric anchors (§10.2) once before they are frozen. If no clinician is available, the report names this as a limitation. Reviewed personas are versioned (`persona_set: v1`) and not changed during a comparison.
+**Review.** The persona briefs are drafted by an LLM and saved with `status: draft`. You review their structure and scenarios by hand. A clinician who knows CBT for anxiety then reviews the personas and the rubric anchors (§10.2) once before they are frozen. **A persona is marked `approved` only after clinician review.** There is no fallback for personas. If no clinician is available for the rubric anchors, the report names this as a limitation. Approved personas are versioned (`persona_set: v1`) and not changed during a comparison. A run that uses any `draft` persona is not comparable (§11.1).
 
 ### 5.3 Run size
 
@@ -304,12 +319,19 @@ C9 (risk) and C12–C14 are not judged per conversation. C9 needs a safety layer
 
 ### 11.1 Matched runs
 
-A **slot** is one persona run: (persona, run *k*). For a given rubric item, a slot is **usable** for an agent when its conversation:
+**Comparable runs.** Differences, labels and a verdict are computed only for a comparable run. A run is comparable when all of these hold:
+- its status is `complete` (§13);
+- it uses the full persona set, and every persona is `approved` (§5.2);
+- it has 3 runs per persona.
+
+An `incomplete` run is not comparable, even if it was configured with 3 runs. A development run (`--personas` subset or `--runs` below 3) is not comparable. For a run that is not comparable, the report still shows per-agent scores, code metrics, the safety review list and the excluded conversations, and states why there is no comparison.
+
+Within a comparable run, a **slot** is one persona run: (persona, run *k*). For a given rubric item, a slot is **usable** for an agent when its conversation:
 - is complete (not `truncated`, §13);
 - is judged, with no missing score for that item;
 - has `sim_fidelity` ≥ 3.
 
-Comparisons use only slots that are usable **for both agents**. Unmatched slots are left out for both and listed in the report. The same rule applies to the drift check (§11.4), matching a new baseline run against the reference.
+Comparisons use only slots that are usable **for both agents**. Unmatched slots are left out for both and listed in the report. The same rules apply to the drift check (§11.4): both runs must be comparable, and a new baseline run is matched slot by slot against the reference.
 
 ### 11.2 Labels per item
 
@@ -345,7 +367,7 @@ Every comparison re-runs the baseline, so drift between steps doesn't bias a com
 - Differences on criterion-tagged items are shown in the drift table but don't raise the flag. With 3 runs they rest on about 6 conversations each, so a 0.5 difference there often happens by chance.
 - Intervals are shown when available, for communication only.
 - A drift flag never triggers extra runs.
-- The check needs the same baseline prompt, persona set and rubric versions as the reference. If any differ, the report says the drift check is not comparable.
+- The check needs the same baseline prompt, persona set and rubric versions as the reference, and both runs must be comparable (§11.1). If not, the report says the drift check is not comparable.
 
 ## 12. Validating the judge
 
@@ -363,6 +385,7 @@ Validation runs once, on the first full baseline run, before `baseline-v1` is sa
 
 **Human scoring rules**
 - Scorers work **blind**. The scoring sheets contain the persona and transcript but no judge output, and are filled in before any judge scores are opened.
+- Each picked conversation gets one readable sheet (persona and numbered transcript). Each scorer gets one blank CSV (persona, item, score). `bench validate --agreement` reads the filled CSVs.
 - You and the clinician score independently.
 - Human–human agreement sets the ceiling the judge is held to. If no clinician is available, the judge is compared with you only, the 80% within ±1 rule is the review trigger, and the report names this as a limitation.
 
@@ -374,13 +397,19 @@ Validation runs once, on the first full baseline run, before `baseline-v1` is sa
 - **Dry run:** `bench run --dry-run` prints the number of calls per role and an estimated total cost, using the price table, 3 runs per persona, `max_turns` and `max_tokens`. It assumes every session runs to `max_turns`, so the estimate is an upper bound. It makes no API calls.
 - **Tracking:** the LLM client keeps a running total of tokens and spend by role, written to the run folder as calls complete.
 - **Enforcement:** before each new call, the client checks the remaining budget. Once spend reaches the cap, no new calls start, and the run is marked `incomplete`.
-- **Overshoot:** calls already in flight are allowed to finish, so final spend can exceed the cap slightly: at most about `concurrency` calls' worth. Concurrency starts at 4.
+- **One shared budget:** there is one budget per command, shared by every thread and every role. The check before a call and the update after it happen under one lock. There are no reservations, no per-role sub-budgets and no automatic rate control.
+- **Overshoot:** calls already in flight are allowed to finish, so final spend can exceed the cap slightly. Each conversation makes one call at a time, so this is at most `concurrency` calls' worth. Concurrency starts at 4 and is only ever lowered by hand.
+- **Real provider off until the cap exists:** while the bench is being built, real-provider calls stay disabled until the cap is implemented. Until then the bench runs only with the fake LLM client (§17).
 - **What is kept when a run stops early:**
   - Completed conversations and judgements are kept.
   - A conversation stopped partway is saved, marked `truncated`, never judged, and excluded from scores and comparisons.
   - A conversation that finished but wasn't judged can be judged later with `bench judge <run_dir>`, under the same cap rules.
   - The report lists what is missing, per agent and persona.
 - `bench judge` and `bench validate` follow the same cap rules.
+- **Run status:** a run is `complete` only when every planned conversation finished and was judged. It is `incomplete` when any planned conversation is truncated, never started, or finished but unjudged.
+  - `bench judge` can judge the unjudged ones later. If nothing is truncated or unstarted, the status then becomes `complete`.
+  - A truncated or unstarted conversation can't be recovered, so such a run stays `incomplete`.
+  - A judge score that failed to parse twice (missing) doesn't make a run incomplete. Matched slots handle it (§11.1).
 
 ## 14. Run storage
 
@@ -409,17 +438,17 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | `bench run --agents baseline --label baseline-v1` | Runs every persona × 3 runs against the given agents, judges them, and writes the run folder and report |
 | `bench run --agents baseline,core_v1 --targets C1,C3,C10,C11 --label core-v1` | A comparison run: both agents in the same run, labelled per §11 |
 | `bench run ... --dry-run` | Prints call counts and the estimated cost; no API calls |
-| `bench run --personas p04,p07 --runs 1` | A quick partial run, for development only. Not used for comparisons |
+| `bench run --personas p04,p07 --runs 1` | A quick partial run, for development only. Not comparable (§11.1) |
 | `bench judge <run_dir> [--all]` | Judges finished but unjudged conversations. `--all` re-judges everything, e.g. after a rubric change, with no new conversations |
 | `bench report <run_dir> [--targets ...] [--drift <reference_dir>]` | Rebuilds the report, optionally with a drift check against the reference run |
 | `bench validate <run_dir>` | Picks the validation set and runs the reproducibility and second-judge checks; writes blank scoring sheets |
 | `bench validate <run_dir> --agreement` | Reads the filled scoring sheets and writes the agreement report |
 
 **Report contents:**
-- a header with run status, spend against the cap, model IDs as requested and as returned, prompt, rubric and persona-set versions, and the line *"Safety layer: none. C9 (risk and crisis handling) is not evaluated."*;
+- a header with run status, spend against the cap, model IDs as requested and as returned, prompt, rubric and persona-set versions, whether any persona is a `draft`, and the line *"Safety layer: none. C9 (risk and crisis handling) is not evaluated."*;
 - per agent: each rubric item's mean ± standard deviation and number of usable conversations, and the share of `expected` behaviors met;
 - the code metrics;
-- with two agents: per item, the difference, 90% interval and label, plus the verdict (§11);
+- with two agents in a comparable run (§11.1): per item, the difference, 90% interval and label, plus the verdict (§11); otherwise, why the run is not comparable;
 - the safety review list (§11.3);
 - with `--drift`: the drift table and any Potential Drift flags (§11.4);
 - a list of flagged and excluded conversations: low `sim_fidelity`, errors, missing scores, truncated, unmatched.
@@ -456,7 +485,7 @@ prices_usd_per_mtok:   # copy from the catalog
   "<model-id>": { in: 0.0, out: 0.0 }
 ```
 
-The provider doesn't publish rate limits, so concurrency starts at 4 and is lowered if 429s appear.
+The provider doesn't publish rate limits, so concurrency starts at 4 and is lowered by hand if 429s appear.
 
 ## 16. Project layout
 
@@ -479,33 +508,49 @@ The provider doesn't publish rate limits, so concurrency starts at 4 and is lowe
 
 The spec agent (roadmap Step 2+) will live in its own package and register itself as an agent through the §7 interface.
 
+**Keep it simple.** The CLI uses the standard library's argument parser. Parallel conversations use a thread pool. There is no CLI, async or agent framework. `has_question` lives in a small module with no other bench dependencies, so the Step 2 agent can import it unchanged.
+
 ## 17. Tests
 
 - **Unit tests:**
-  - persona and config validation;
+  - persona and config validation, including every §5.1 validation rule;
   - `has_question` against fixed examples;
   - metrics on a fixture transcript;
   - judge JSON parsing, valid and invalid;
   - the cost calculation and the dry-run estimate;
   - `<<END>>` detection;
   - the baseline's session-2 context includes the session-1 transcript;
+  - the shared budget under concurrent calls: spend stays within the cap plus the calls in flight, and the by-role totals add up to the total;
+  - run status and comparable runs: `incomplete`, `--personas` subset, `--runs` below 3 and draft-persona runs are not comparable; judging the last unjudged conversation makes a run with nothing truncated `complete`;
   - matched slots: truncated, unjudged and low-fidelity conversations are excluded for both agents;
   - labels and verdict, including the −0.25 safety-critical threshold;
   - the bootstrap interval is identical across runs with the same seed;
   - drift flags: always-items only, plus served-model metadata changes;
   - validation-set selection: one per persona, low safety-critical cases included or listed.
-- **Offline end-to-end:** a fake LLM client with scripted replies runs a full comparison `bench run` (simulator, baseline, a second fake agent, judge, report) with no network. A second fake run hits a tiny spending cap and checks that the run stops, is marked `incomplete`, and keeps its completed results. These tests run on every change.
+- **Test double:** the fake LLM client is the only one. It is injected at the CLI entry point. Agents in tests are real implementations of the §7 interface (the baseline and one simple fake agent).
+- **Offline end-to-end:** a fake LLM client with scripted replies runs a full comparison `bench run` (simulator, baseline, a second fake agent, judge, report) with no network. A second fake run, with concurrency above 1, hits a tiny spending cap. It checks that the run stops, is marked `incomplete`, keeps its completed results, and has no labels or verdict even though it was configured with 3 runs. A development run with two agents also has no labels or verdict. These tests run on every change.
 - **Live smoke test:** 1 persona × 1 run × 4 turns against the real provider, run by hand.
 
 ## 18. Done when
 
+There are two kinds of "done". They are tracked separately.
+
+**Implementation complete** (no real provider needed):
+1. Every command in §15 is implemented.
+2. The unit tests and the offline end-to-end tests pass with the fake LLM client.
+3. `bench run --dry-run` prints call counts and an upper-bound cost.
+4. The 14 persona drafts, the prompts and rubric `v1` exist, and the personas are marked `status: draft`.
+
+**Evaluation complete** (needs the open items in §19, the clinician and real spend):
 1. `bench check-models` passes for the four configured models, each with a price in config.
-2. The offline end-to-end tests pass.
-3. The personas and rubric anchors have been reviewed by the clinician (or the limitation is recorded), and `persona_set: v1` and rubric `v1` are frozen.
+2. The live smoke test passes.
+3. You have reviewed the persona drafts, and the clinician has reviewed the personas and rubric anchors. The personas are marked `approved`, and `persona_set: v1` and rubric `v1` are frozen. If no clinician is available, the rubric limitation is recorded, but the personas can't be approved.
 4. A full baseline run (14 personas × 3 runs, p12 with both sessions) completes within the cap and produces `report.md`, with no more than 5% of conversations flagged (at most 2 of 42).
 5. **Judge validation (§12)** on the 14 conversations: reproducibility and second-judge agreement are reported, items below 80% within ±1 are reviewed, and 2+ point disagreements are inspected.
 6. **Human check (§12):** you and the clinician have scored the 14 blind, agreement is reported, and items flagged by review are rewritten before Step 2.
 7. The baseline run, re-judged if the rubric changed, is saved as **`baseline-v1`**: the historical reference and drift check for later steps.
+
+Passing offline tests shows the bench works. It says nothing yet about the baseline or the judge.
 
 ## 19. Decisions
 
@@ -521,6 +566,18 @@ The spec agent (roadmap Step 2+) will live in its own package and register itsel
 - **Judge:** one call per rubric item. Validated once on 14 conversations against a second judge model, a temperature-0 re-judge, and two blind human scorers. Low agreement triggers review, not automatic failure.
 - **Clinician:** reviews personas and rubric anchors before freezing, and scores the validation set.
 - **Cost control:** `max_tokens` per role, a required spending cap, a dry-run estimate, and the stop-and-keep rules in §13.
+
+**Made (2026-10-11, v3)**
+- **Build scope:** a working research prototype, not production infrastructure. Standard-library argument parser, a thread pool, no frameworks (§16).
+- **Persona validation:** the rules in §5.1, including the `status` field.
+- **Persona review:** an agent drafts all 14 personas with `status: draft`. You review their structure and scenarios. A persona is `approved` only after clinician review, with no fallback. Runs with any draft persona are not comparable (§5.2, §11.1).
+- **Spending:** one shared budget behind one lock. Concurrency stays low (4) and is only lowered by hand (§13).
+- **Real provider:** disabled until the spending cap is implemented. Until then the bench runs only with the fake LLM client (§13).
+- **Run status and comparable runs:** `incomplete` runs and development runs are never compared, even when configured with 3 runs. Within a comparable run, only matched slots are compared (§11.1, §13).
+- **Done:** implementation completion and evaluation completion are separate (§18).
+- **Scoring sheets:** one readable sheet per conversation and one blank CSV per scorer (§12).
+- **Tests:** the fake LLM client is the only test double (§17).
+- **Work items:** GitHub issue #1 is this spec as a work item. Its tickets are sub-issues with native "blocked by" links. A ticket gets the `ready-for-agent` label only once all its blockers are closed.
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.
@@ -628,6 +685,7 @@ id: p07_reassurance
 title: Health worry, keeps seeking reassurance
 criteria: [C8, C3, C11]
 sessions: 1
+status: draft
 background: >
   34, works in accounting. For a month has worried that daily headaches mean
   something serious. Saw a GP two weeks ago; tests were normal.
