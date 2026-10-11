@@ -1,6 +1,6 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v7 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v7 record the small decisions made while building the persona loader (T1), the tracer bullet (T2) and the real client (T6). All decisions are listed in §19.
+**Status:** v8 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v8 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6) and parallel runs (T4). All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
@@ -618,6 +618,11 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Failed calls:** logged in `calls.jsonl` with latency and a short `error`; later metrics count these lines as errors (§10.3, §14).
 - **`check-models`:** tiny calls of at most 8 output tokens; no call for a model that isn't offered or priced. There is no run folder, so its calls aren't logged; the printed report is the record (§15).
 - **Live smoke test:** opt-in with `pytest -m live` plus a cap in `BENCH_LIVE_MAX_COST_USD` (§17).
+
+**Made (2026-10-11, v8, while building T4)**
+- **Parallel runs:** conversations run in a thread pool of `run.concurrency`; they share nothing but the LLM client (and its budget and call log) (§3).
+- **Stopping:** the first failure or cap stop sets a shared stop flag. Conversations not yet started never start; those already running finish or hit the cap. The run then reports the first failure and how many more there were (§13).
+- **Registering agents:** `register(name, factory)` adds an agent; tests use it for a simple echo agent, and the spec agent will use it from Step 2 (§7).
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.

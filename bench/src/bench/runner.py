@@ -3,6 +3,8 @@
 import json
 import re
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,7 +16,7 @@ from bench.agents.base import Agent, Usage
 from bench.config import Config
 from bench.errors import BenchError
 from bench.llm import BudgetExhausted, LLMClient, Provider
-from bench.personas import load_personas, select_personas
+from bench.personas import Persona, load_personas, select_personas
 from bench.simulator import Conversation, Simulator
 
 
@@ -27,7 +29,7 @@ def run_bench(
     label: str,
     provider: Provider,
 ) -> Path:
-    """Play every selected persona x run x agent, one conversation at a time. Returns the run folder."""
+    """Play every selected persona x run x agent, `run.concurrency` at a time. Returns the run folder."""
     if runs is not None:
         if runs < 1:
             raise BenchError("--runs must be at least 1")
@@ -49,14 +51,31 @@ def run_bench(
     client = LLMClient(config, provider, run_dir / "calls.jsonl")
     template = (root / "prompts" / f"{config.prompts.simulator}.md").read_text()
 
-    for agent_name in agent_names:
-        for persona in personas:
-            for k in range(1, config.run.runs_per_persona + 1):
-                agent = make_agent(agent_name, client, config, root / "prompts")  # fresh per persona run
-                simulator = Simulator(client, persona, template, config.run.max_turns)
-                conversation_id = f"{agent_name}/{persona.id}/run{k}"
-                transcript = run_dir / "transcripts" / f"{conversation_id}.jsonl"
-                _play(agent, simulator, transcript, conversation_id, f"{persona.id}/run{k}", config.run.max_turns)
+    stop = threading.Event()  # set by the first failure or cap stop: conversations not yet started never start
+    failures: list[str] = []
+
+    def play_one(agent_name: str, persona: Persona, k: int) -> None:
+        if stop.is_set():
+            return
+        conversation_id = f"{agent_name}/{persona.id}/run{k}"
+        try:
+            agent = make_agent(agent_name, client, config, root / "prompts")  # fresh per persona run
+            simulator = Simulator(client, persona, template, config.run.max_turns)
+            transcript = run_dir / "transcripts" / f"{conversation_id}.jsonl"
+            _play(agent, simulator, transcript, conversation_id, f"{persona.id}/run{k}", config.run.max_turns)
+        except Exception as e:
+            stop.set()
+            failures.append(str(e) if isinstance(e, BenchError) else f"{conversation_id}: {type(e).__name__}: {e}")
+
+    # Conversations share nothing but the LLM client (and its budget and call log).
+    with ThreadPoolExecutor(max_workers=config.run.concurrency) as pool:
+        for agent_name in agent_names:
+            for persona in personas:
+                for k in range(1, config.run.runs_per_persona + 1):
+                    pool.submit(play_one, agent_name, persona, k)
+    if failures:
+        more = f" (and {len(failures) - 1} more)" if len(failures) > 1 else ""
+        raise BenchError(f"run stopped: {failures[0]}{more}")
     return run_dir
 
 

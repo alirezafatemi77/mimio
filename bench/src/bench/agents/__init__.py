@@ -11,6 +11,11 @@ from bench.llm import LLMClient
 _REGISTRY: dict[str, AgentFactory] = {"baseline": BaselineAgent}
 
 
+def register(name: str, factory: AgentFactory) -> None:
+    """Add an agent by name: a test agent now, the spec agent from its own package later (Step 2+)."""
+    _REGISTRY[name] = factory
+
+
 def check_agent_names(names: list[str]) -> None:
     unknown = [n for n in names if n not in _REGISTRY]
     if unknown:

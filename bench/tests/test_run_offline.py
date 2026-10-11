@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 from bench.cli import main
-from conftest import EditConfig
+from conftest import EditConfig, add_persona
 from bench.llm import FakeProvider
 
 OPENING = "sorry if this is silly but can headaches every day be a sign of something bad?"
@@ -234,3 +234,45 @@ def test_real_calls_refuse_zero_prices(
     err = capsys.readouterr().err
     assert "price" in err
     assert "<agent-model-id>" in err
+
+
+def test_every_persona_run_and_agent_is_played_in_parallel(
+    bench_root: Path, edit_config: EditConfig, echo_agent: str
+) -> None:
+    add_persona(bench_root, "p02_vent")
+    edit_config(lambda c: c["run"].update(concurrency=4))
+    # 2 personas x 3 runs x 2 agents = 12 conversations, each: opening, agent reply, "bye <<END>>".
+    provider = FakeProvider({"user_sim": ["bye <<END>>"] * 12, "agent": ["baseline reply"] * 6}, delay_s=0.01)
+
+    run_dir = run_bench(bench_root, provider, "--agents", f"baseline,{echo_agent}", "--runs", "3")
+
+    for agent in ["baseline", echo_agent]:
+        for persona in ["p02_vent", "p07_reassurance"]:
+            for k in (1, 2, 3):
+                lines = read_jsonl(run_dir / "transcripts" / agent / persona / f"run{k}.jsonl")
+                assert lines[-1] == {"type": "end", "status": "complete", "ended_by": "simulator"}
+    calls = read_jsonl(run_dir / "calls.jsonl")  # every line is whole, valid JSON
+    assert len(calls) == 6 + 12  # baseline replies + simulator turns; the echo agent makes no calls
+    assert 1 < provider.max_in_flight <= 4  # really in parallel, never above the pool size
+
+
+def test_after_a_cap_stop_no_new_conversation_starts(
+    bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_persona(bench_root, "p02_vent")
+
+    def priced_agent_tiny_cap_two_at_a_time(c: dict[str, Any]) -> None:
+        c["prices_usd_per_mtok"]["<agent-model-id>"] = {"in": 1000.0, "out": 1000.0}  # one call passes the cap
+        c["run"].update(max_cost_usd=0.01, concurrency=2)
+
+    edit_config(priced_agent_tiny_cap_two_at_a_time)
+    provider = FakeProvider({"user_sim": ["more"] * 20, "agent": ["a long enough reply"] * 20}, delay_s=0.01)
+
+    code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "3"], provider=provider)
+
+    assert code != 0
+    assert "spending cap" in capsys.readouterr().err
+    (run_dir,) = (bench_root / "runs").glob("*_test")
+    ends = [read_jsonl(t)[-1] for t in (run_dir / "transcripts").rglob("*.jsonl")]
+    assert 1 <= len(ends) <= 2  # 6 were planned; only those already running when the cap hit were played
+    assert any(end["ended_by"] == "cap" for end in ends)
