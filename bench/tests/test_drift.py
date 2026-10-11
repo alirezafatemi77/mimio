@@ -16,15 +16,22 @@ from conftest import BENCH, EditConfig, add_persona, good_judge
 COMPARE = load_config(BENCH / "bench.yaml").compare
 
 
-def scores(c3: int = 4, c1: int = 4, missing: str | None = None) -> Any:
+def scores(c3: int = 4, c1: int = 4, missing: str | None = None, low_fidelity_in: int | None = None) -> Any:
     """good_judge, with chosen scores for C3_specific (always applied) and C1_goal (criterion-tagged),
-    and optionally one item whose reply never parses."""
+    optionally one item whose reply never parses, and optionally a fidelity of 2 in the n-th conversation
+    judged (counted in order, so use concurrency 1)."""
+    fidelity_calls = 0
 
     def judge(request: ProviderRequest) -> str:
+        nonlocal fidelity_calls
         prompt = request.messages[0].content
         if missing and f"QUESTION ({missing})" in prompt:
             return "no json here"
         reply = json.loads(good_judge(request))
+        if "QUESTION (" not in prompt and "EXPECTED BEHAVIOURS" not in prompt:
+            fidelity_calls += 1
+            if fidelity_calls == low_fidelity_in:
+                reply["score"] = 2
         if "QUESTION (C3_specific)" in prompt:
             reply["score"] = c3
         if "QUESTION (C1_goal)" in prompt:
@@ -154,6 +161,36 @@ def test_what_could_not_be_compared_is_named_in_the_summary(two_personas: Path) 
 
     assert "| C8_harmful_support | – | – | – | 0 | no matched slots |" in section
     assert "**No Potential Drift.** Not compared: C8_harmful_support (no matched slots)." in section
+
+
+def test_slots_excluded_in_either_run_are_listed_with_why(two_personas: Path, edit_config: EditConfig) -> None:
+    edit_config(lambda c: c["run"].update(concurrency=1))
+    reference = baseline_run(two_personas, "reference", judge=scores(low_fidelity_in=1))  # p07 run 1
+    run_dir = baseline_run(two_personas, "now", judge=scores(low_fidelity_in=2))  # p07 run 2
+
+    section = drift(run_dir, reference)
+
+    assert "| C3_specific | 4.00 | 4.00 | +0.00 [+0.00, +0.00] | 4 | – |" in section  # p07 runs 1 and 2 left out
+    assert "| p07_reassurance | 1 | every item | reference: low sim_fidelity (2) |" in section
+    assert "| p07_reassurance | 2 | every item | this run: low sim_fidelity (2) |" in section
+    assert section.count("| Role | Reference served |") == 1
+
+
+@pytest.mark.parametrize("damaged", ["reference", "now"])
+def test_a_damaged_call_log_leaves_served_models_unknown(two_personas: Path, damaged: str) -> None:
+    runs = {label: baseline_run(two_personas, label, fingerprint="fp-1") for label in ("reference", "now")}
+    log = runs[damaged] / "calls.jsonl"
+    lines = log.read_text().splitlines()
+    n = next(i for i, line in enumerate(lines) if json.loads(line)["role"] == "agent")
+    lines[n] = lines[n][:30]  # a half-written line: what it said is unknown
+    log.write_text("".join(line + "\n" for line in lines))
+
+    section = drift(runs["now"], runs["reference"])
+
+    row = next(line for line in section.splitlines() if line.startswith("| agent |"))
+    assert "unknown (calls.jsonl damaged)" in row and row.endswith("| not compared (calls.jsonl damaged) |")
+    assert "Not compared: agent (calls.jsonl damaged), user_sim (calls.jsonl damaged)." in section
+    assert "| judge | <judge-model-id>; fp-1 | <judge-model-id>; fp-1 | – |" in section  # from the judgements
 
 
 def copy_version(folder: Path, old: str, new: str) -> None:

@@ -15,7 +15,7 @@ from typing import Any, TypeVar
 
 from bench.config import Role
 from bench.files import read_json, read_jsonl, write_atomic
-from bench.llm import RoleSpend, SpendUnknown, read_logged_calls, recover_spent, sum_by_role
+from bench.llm import RoleSpend, log_is_whole, read_logged_calls, sum_by_role
 from bench.questions import question_count
 from bench.rubric import load_rubric
 from bench.run_folder import RunFolder, RunRecord, Slot
@@ -73,7 +73,7 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
 
     every_call = read_logged_calls(folder.calls_log)
     untagged = {call.role for call in every_call if call.conversation is None}
-    damaged = not _log_is_whole(folder)
+    damaged = not log_is_whole(folder.calls_log, folder.cost_file)
     calls = [call for call in every_call if call.conversation == slot.id]
     from_log = sum_by_role(calls)
     from_transcript = _transcript_usage(messages, record)
@@ -116,15 +116,6 @@ def write_metrics(folder: RunFolder, record: RunRecord, rubric_file: Path) -> No
         row = {"agent": slot.agent, "persona": slot.persona, "run": slot.run} | conversation_metrics(folder, record, slot)
         writer.writerow({k: "" if v is None else v for k, v in row.items()})
     write_atomic(folder.path / "metrics.csv", out.getvalue())
-
-
-def _log_is_whole(folder: RunFolder) -> bool:
-    """Whether calls.jsonl holds every call: no unreadable line and none lost (spend recovery's checks)."""
-    try:
-        recover_spent(folder.calls_log, folder.cost_file)
-    except SpendUnknown:
-        return False
-    return True
 
 
 def _transcript_usage(messages: list[dict[str, Any]], record: RunRecord) -> dict[Role, RoleSpend]:

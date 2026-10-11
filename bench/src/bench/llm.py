@@ -142,6 +142,16 @@ def sum_by_role(calls: Iterable[LoggedCall]) -> dict[Role, RoleSpend]:
     return totals
 
 
+def log_is_whole(calls_log: Path, cost_file: Path) -> bool:
+    """Whether calls.jsonl holds every call: no unreadable line and none lost (spend recovery's checks).
+    A damaged log may be missing any call, so whatever is read from it is incomplete."""
+    try:
+        recover_spent(calls_log, cost_file)
+    except SpendUnknown:
+        return False
+    return True
+
+
 def recover_spent(calls_log: Path, cost_file: Path) -> dict[Role, RoleSpend]:
     """A run's spend so far, for a later command to carry on from under the same cap.
 

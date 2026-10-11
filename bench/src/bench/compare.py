@@ -9,7 +9,7 @@ from bench.config import Bootstrap, Compare
 from bench.errors import BenchError
 from bench.metrics import Metrics, nearest_rank
 from bench.rubric import Rubric
-from bench.run_folder import MIN_FIDELITY, RunRecord
+from bench.run_folder import MIN_FIDELITY, RunRecord, Slot
 
 BASELINE = "baseline"  # every comparison re-runs it in the same run
 RUNS_PER_PERSONA = 3  # §5.3: a comparable run has exactly this many
@@ -56,9 +56,24 @@ class Pair(NamedTuple):
     candidate: int
 
 
+def why_unusable(m: dict[str, Any], item: str | None = None) -> str | None:
+    """§11.1: why a conversation can't be used (for `item`, if given: its score must be present), or None.
+    A usable one is complete, judged in this round, and its simulator played the persona well enough."""
+    if m["status"] != "complete":
+        return str(m["status"]).replace("_", " ")
+    if m["judgement_state"] != "current":
+        return "unjudged" if m["judgement_state"] == "none" else "awaiting re-judging"
+    if m["sim_fidelity"] is None:
+        return "sim_fidelity missing"
+    if m["sim_fidelity"] < MIN_FIDELITY:
+        return f"low sim_fidelity ({m['sim_fidelity']})"
+    if item is not None and m.get(item) is None:
+        return f"missing {item}"
+    return None
+
+
 def usable(m: dict[str, Any]) -> bool:
-    """§11.1: complete, judged in this round, and the simulator played the persona well enough."""
-    return bool(m["status"] == "complete" and m["judgement_state"] == "current" and (m["sim_fidelity"] or 0) >= MIN_FIDELITY)
+    return why_unusable(m) is None
 
 
 def matched(metrics: Metrics, baseline: str, other: str, item: str) -> list[Pair]:
@@ -68,15 +83,59 @@ def matched(metrics: Metrics, baseline: str, other: str, item: str) -> list[Pair
         if slot.agent != baseline:
             continue
         cand = metrics.get(slot._replace(agent=other))
-        if cand is not None and all(usable(m) and m.get(item) is not None for m in (base, cand)):
+        if cand is not None and why_unusable(base, item) is None and why_unusable(cand, item) is None:
             pairs.append(Pair(slot.persona, slot.run, base[item], cand[item]))
     return pairs
+
+
+class Unmatched(NamedTuple):
+    """A slot left out of some items for both sides, and why: each side's reason."""
+
+    persona: str
+    run: int
+    items: list[str]
+    every_item: bool
+    why: str
+
+
+def unmatched(
+    metrics: Metrics, sides: dict[str, str], applicable: dict[str, list[str]], runs: int
+) -> list[Unmatched]:
+    """Every slot left out of an applicable item, in persona and run order. `sides` names the two agents'
+    keys in `metrics` for the reader, e.g. {"baseline": "baseline", "echo": "echo"}."""
+    out = []
+    for persona in sorted(applicable):
+        items = applicable[persona]
+        for k in range(1, runs + 1):
+            ms = {name: metrics.get(Slot(agent, persona, k)) for agent, name in sides.items()}
+            left = [i for i in items if any(m is None or why_unusable(m, i) for m in ms.values())]
+            if not left:
+                continue
+            why = []
+            for name, m in ms.items():
+                if m is None:
+                    why.append(f"{name}: not in the run")
+                    continue
+                reason = why_unusable(m)
+                missing = [i for i in left if why_unusable(m, i)]
+                if reason or missing:
+                    why.append(f"{name}: {reason or 'missing ' + ', '.join(missing)}")
+            out.append(Unmatched(persona, k, left, left == items, "; ".join(why)))
+    return out
 
 
 def difference(pairs: list[Pair]) -> float:
     """The candidate's mean minus the baseline's. Summed as whole numbers first, so a difference of
     exactly ±0.5 or −0.25 is exact at the label thresholds."""
     return sum(p.candidate - p.baseline for p in pairs) / len(pairs)
+
+
+def unmatched_lines(slots: list[Unmatched]) -> list[str]:
+    """The report's list of unmatched slots (§11.1)."""
+    if not slots:
+        return ["Unmatched slots: none.", ""]
+    rows = [f"| {u.persona} | {u.run} | {'every item' if u.every_item else ', '.join(u.items)} | {u.why} |" for u in slots]
+    return ["### Unmatched slots", "", "Left out for both sides.", "", "| Persona | Run | Left out of | Why |", "|---|---|---|---|", *rows, ""]
 
 
 UNMATCHED_CELLS = "– | – | – | 0"  # `Measured.cells` for an item with no matched slots
