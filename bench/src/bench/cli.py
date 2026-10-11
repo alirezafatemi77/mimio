@@ -56,8 +56,8 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
             print(_judge(args, provider).describe())
             return 0
         if args.command == "validate" and args.agreement:
-            if args.max_cost_usd is not None:
-                raise BenchError("--agreement makes no calls, so it takes no --max-cost-usd")
+            if args.max_cost_usd is not None or args.force:
+                raise BenchError("--agreement makes no calls, so it takes no --max-cost-usd or --force")
             folder = RunFolder(args.run_dir.resolve())
             print(human_agreement(folder, folder.load_record()))
             return 0

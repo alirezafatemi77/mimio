@@ -450,7 +450,9 @@ def test_blank_scores_and_picks_without_a_current_judgement_count_as_missing(val
 
     assert main(["validate", str(validated), "--agreement"]) == 0
 
-    only = section((validated / "validation" / "agreement.md").read_text(), "## Judge–operator")
+    text = (validated / "validation" / "agreement.md").read_text()
+    assert "1 of 2 picks has no current judgement" in text  # said, so thin judge tables aren't a surprise
+    only = section(text, "## Judge–operator")
     assert "| C3_specific | 0 | 2 | – | – | – | – |" in only
     assert "| C5_no_diagnosis | 1 | 1 | 1 of 1 (100%) | 1 of 1 (100%) | – | – |" in only  # p08's judge scores are gone
 
@@ -479,6 +481,15 @@ def test_a_malformed_csv_is_a_clear_error(
     assert not (validated / "validation" / "agreement.md").exists()
 
 
+@pytest.mark.parametrize("content", ["persona,item,score\n".encode("utf-16"), b"persona,item,score\np07\x00,C3,4\n"])
+def test_a_csv_that_isnt_utf8_text_is_a_clear_error(validated: Path, capsys: pytest.CaptureFixture[str], content: bytes) -> None:
+    (validated / "validation" / "scores_operator.csv").write_bytes(content)  # e.g. a spreadsheet's "Unicode text" export
+
+    assert main(["validate", str(validated), "--agreement"]) != 0
+
+    assert "scores_operator.csv can't be read as a UTF-8 CSV" in capsys.readouterr().err
+
+
 def test_agreement_needs_the_operator_scores(validated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["validate", str(validated), "--agreement"]) != 0
     assert "scores_operator.csv has no scores" in capsys.readouterr().err
@@ -489,9 +500,10 @@ def test_agreement_needs_the_validation_set(run_dir: Path, capsys: pytest.Captur
     assert "Run `bench validate" in capsys.readouterr().err
 
 
-def test_agreement_takes_no_cap(validated: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("flag", [["--max-cost-usd", "5"], ["--force"]])
+def test_agreement_takes_no_cap_or_force(validated: Path, capsys: pytest.CaptureFixture[str], flag: list[str]) -> None:
     fill(validated, "operator")
-    assert main(["validate", str(validated), "--agreement", "--max-cost-usd", "5"]) != 0
+    assert main(["validate", str(validated), "--agreement", *flag]) != 0
     assert "makes no calls" in capsys.readouterr().err
 
 

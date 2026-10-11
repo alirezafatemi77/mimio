@@ -38,7 +38,8 @@ from bench.rubric import Rubric, load_rubric
 from bench.run_folder import RunFolder, RunRecord, Slot, judgement_file_state
 
 Scores = dict[str, int | None]  # one judgement's scores by item; None when missing
-Scored = dict[tuple[Slot, str], int | None]  # one scorer's scores by pick and item; None when missing
+PickScores = dict[tuple[Slot, str], int | None]  # one scorer's scores by pick and item; None when missing
+Pairs = dict[str, list[tuple[int, int]]]  # per item, the score pairs of the picks both sides scored
 REVIEW_BELOW = 0.80  # §12: an item with less agreement within ±1 than this is reviewed, not failed
 BELOW_HUMANS = Fraction(1, 10)  # §12: reviewed when the judge is more than 10 points below the two scorers
 KAPPA_MIN_SCORES = 3  # §12: kappa only where an item has at least this many distinct scores
@@ -155,10 +156,10 @@ def below_humans(humans: Agreement, judge: Agreement) -> bool:
     return Fraction(humans.within_one, humans.n) - Fraction(judge.within_one, judge.n) > BELOW_HUMANS
 
 
-def _pair_up(first: Scored, second: Scored) -> tuple[dict[str, list[tuple[int, int]]], Counter[str]]:
+def _pair_up(first: PickScores, second: PickScores) -> tuple[Pairs, Counter[str]]:
     """Per item: the score pairs of the picks both sides scored, and how many picks have a score missing on
     either side."""
-    pairs: dict[str, list[tuple[int, int]]] = {}
+    pairs: Pairs = {}
     missing: Counter[str] = Counter()
     for key in sorted(first.keys() | second.keys()):
         a, b = first.get(key), second.get(key)
@@ -390,26 +391,28 @@ def _agreement_report(
 def _check_section(folder: RunFolder, record: RunRecord, chosen: ValidationSet, order: list[str], check: Check) -> list[str]:
     config = record.config
     compared = [p.slot for p in chosen.picks if _both_current(folder, record, check, p.slot)]
-    again = {slot: read_json(_result(folder, check, slot)) for slot in compared}
-    run = {(slot, item): part for slot in compared for item, part in _parts(read_json(folder.judgement(slot))).items()}
-    checked = {(slot, item): part for slot in compared for item, part in _parts(again[slot]).items()}
-    pairs, missing = _pair_up(*({key: parts.get(key, {}).get("score") for key in run.keys() | checked.keys()} for parts in (run, checked)))
-    far = [
-        Disagreement(slot, item, run[slot, item]["score"], checked[slot, item]["score"], run[slot, item].get("reason", ""),
-                     checked[slot, item].get("reason", ""))
-        for slot, item in run.keys() & checked.keys()
-        if None not in (run[slot, item].get("score"), checked[slot, item].get("score"))
-        and abs(run[slot, item]["score"] - checked[slot, item]["score"]) >= 2
-    ]
+    check_judgements = {slot: read_json(_result(folder, check, slot)) for slot in compared}
+    run_scores: PickScores = {}
+    check_scores: PickScores = {}
+    far: list[Disagreement] = []
+    for slot in compared:
+        run_parts, check_parts = _parts(read_json(folder.judgement(slot))), _parts(check_judgements[slot])
+        for item in run_parts.keys() | check_parts.keys():
+            run_part, check_part = run_parts.get(item, {}), check_parts.get(item, {})
+            a = run_scores[slot, item] = run_part.get("score")
+            b = check_scores[slot, item] = check_part.get("score")
+            if a is not None and b is not None and abs(a - b) >= 2:
+                far.append(Disagreement(slot, item, a, b, run_part.get("reason", ""), check_part.get("reason", "")))
+    pairs, missing = _pair_up(run_scores, check_scores)
     left = len(chosen.picks) - len(compared)
     out = [
         f"## {check.title}",
         "",
         f"Model: {config.model_for(check.role)} at temperature {config.temperature_for(check.role):g}; "
-        f"served: {served_by(again.values())}. Compared {len(compared)} of {len(chosen.picks)} picks"
+        f"served: {served_by(check_judgements.values())}. Compared {len(compared)} of {len(chosen.picks)} picks"
         + (f"; {left} not judged yet: run `bench validate` again to finish." if left else "."),
         "",
-        *_table(order, pairs, missing, review=True),
+        *_table(order, pairs, missing, mark_review=True),
         "",
     ]
     if not far:
@@ -427,21 +430,25 @@ def _check_section(folder: RunFolder, record: RunRecord, chosen: ValidationSet, 
     ]
 
 
-def _table(order: list[str], pairs: dict[str, list[tuple[int, int]]], missing: Counter[str], review: bool) -> list[str]:
-    """The per-item agreement table, in rubric order; with `review`, items below 80% within ±1 are marked."""
-    head = ["Item", "Pairs", "Missing", "Exact", "Within ±1", "Kappa", *(["Review"] if review else [])]
-    out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+def _table(order: list[str], pairs: Pairs, missing: Counter[str], mark_review: bool) -> list[str]:
+    """The per-item agreement table, in rubric order; with `mark_review`, items below 80% within ±1 are marked."""
+    head = ["Item", "Pairs", "Missing", "Exact", "Within ±1", "Kappa", *(["Review"] if mark_review else [])]
+    out = _header(head)
     for item in order:
         if item not in pairs and item not in missing:
             continue
-        cells = ["0", str(missing[item]), "–", "–", "–", *(["–"] if review else [])]
+        cells = ["0", str(missing[item]), "–", "–", "–", *(["–"] if mark_review else [])]
         if item in pairs:
             agreed = agreement(pairs[item])
             kappa = f"{agreed.kappa:.2f}" if agreed.kappa is not None else "–"
             cells = [str(agreed.n), str(missing[item]), _share(agreed.exact, agreed.n), _share(agreed.within_one, agreed.n), kappa]
-            cells += ["review" if agreed.review else "–"] if review else []
+            cells += ["review" if agreed.review else "–"] if mark_review else []
         out.append(f"| {item} | " + " | ".join(cells) + " |")
     return out
+
+
+def _header(columns: list[str]) -> list[str]:
+    return ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
 
 
 def _share(count: int, n: int) -> str:
@@ -466,8 +473,15 @@ def human_agreement(folder: RunFolder, record: RunRecord) -> str:
         raise BenchError(f"{folder.validation / 'scores_operator.csv'} has no scores (missing or blank). Fill it in from the sheets in {folder.validation / 'sheets'} first.")
     clinician = _read_scores(folder.validation / "scores_clinician.csv", expected)
     # the run's current judgements; a pick without one has every score missing
-    judged = {p.slot: _parts(read_json(folder.judgement(p.slot))) if folder.is_judged(p.slot, record) else {} for p in chosen.picks}
-    judge: Scored = {(slot, item): judged[slot].get(item, {}).get("score") for slot, item in expected}
+    judgements = {p.slot: _parts(read_json(folder.judgement(p.slot))) for p in chosen.picks if folder.is_judged(p.slot, record)}
+    judge: PickScores = {(slot, item): judgements.get(slot, {}).get(item, {}).get("score") for slot, item in expected}
+    unjudged = len(chosen.picks) - len(judgements)
+    stale = (
+        [f"{unjudged} of {len(chosen.picks)} picks {'has' if unjudged == 1 else 'have'} no current judgement, so the "
+         f"judge's scores for {'it' if unjudged == 1 else 'them'} count as missing. Run `bench judge {folder.path}` to finish judging."]
+        if unjudged
+        else []
+    )
     scored_items = {item for _, item in expected}
     order = [item for item in [*rubric.items, FIDELITY] if item in scored_items]
     config = record.config
@@ -485,6 +499,7 @@ def human_agreement(folder: RunFolder, record: RunRecord) -> str:
         f"left out and counted under Missing. Kappa is quadratic-weighted, shown only where an item has at least "
         f"{KAPPA_MIN_SCORES} distinct scores.",
         "",
+        *[line for note in stale for line in (note, "")],
     ]
     if clinician is None:
         pairs, missing = _pair_up(judge, operator)
@@ -496,7 +511,7 @@ def human_agreement(folder: RunFolder, record: RunRecord) -> str:
             "",
             "## Judge–operator",
             "",
-            *_table(order, pairs, missing, review=True),
+            *_table(order, pairs, missing, mark_review=True),
         ]
     else:
         comparisons = {
@@ -511,57 +526,63 @@ def human_agreement(folder: RunFolder, record: RunRecord) -> str:
             "",
         ]
         for title, (pairs, missing) in comparisons.items():
-            out += [f"## {title}", "", *_table(order, pairs, missing, review=False), ""]
+            out += [f"## {title}", "", *_table(order, pairs, missing, mark_review=False), ""]
         rows, flagged = _review_rows(order, [pairs for pairs, _ in comparisons.values()])
-        out += ["## Review", "", f"| Item | {' within ±1 | '.join(comparisons)} within ±1 | Review |", "|---|---|---|---|---|", *rows]
+        out += ["## Review", "", *_header(["Item", *[f"{title} within ±1" for title in comparisons], "Review"]), *rows]
     write_atomic(folder.validation / "agreement.md", "\n".join(out).rstrip() + "\n")
     lines = [f"Wrote {folder.validation / 'agreement.md'}: {len(flagged)} item{'' if len(flagged) == 1 else 's'} marked for review."]
+    lines += stale
     if clinician is None:
         lines.append("No clinician scores: the judge is compared with the operator only (the report names this limitation).")
     return "\n".join(lines)
 
 
-def _review_rows(order: list[str], comparisons: list[dict[str, list[tuple[int, int]]]]) -> tuple[list[str], list[str]]:
+def _review_rows(order: list[str], comparisons: list[Pairs]) -> tuple[list[str], list[str]]:
     """The review table's rows (within ±1 for operator–clinician, judge–operator, judge–clinician), and the
     items marked for review."""
     rows, flagged = [], []
     for item in order:
-        humans, *judged = [agreement(pairs[item]) if item in pairs else None for pairs in comparisons]
-        if humans is None and all(j is None for j in judged):
+        humans, *with_judge = [agreement(pairs[item]) if item in pairs else None for pairs in comparisons]
+        if humans is None and all(j is None for j in with_judge):
             continue
-        review = any(below_humans(humans, j) if humans is not None else j.review for j in judged if j is not None)
+        review = any(below_humans(humans, j) if humans is not None else j.review for j in with_judge if j is not None)
         flagged += [item] if review else []
-        shares = [_share(a.within_one, a.n) if a is not None else "–" for a in (humans, *judged)]
+        shares = [_share(a.within_one, a.n) if a is not None else "–" for a in (humans, *with_judge)]
         rows.append(f"| {item} | {' | '.join(shares)} | {'review' if review else '–'} |")
     return rows, flagged
 
 
-def _read_scores(path: Path, expected: list[tuple[Slot, str]]) -> Scored | None:
+def _read_scores(path: Path, expected: list[tuple[Slot, str]]) -> PickScores | None:
     """A scorer's CSV (persona, item, score): a score from 1 to 5, or blank, for every pick and item on the
     sheets. None if the file is missing or has no score at all (not filled in). Anything else is an error."""
     if not path.exists():
         return None
-    slots = {(slot.persona, item): (slot, item) for slot, item in expected}
-    scores: Scored = {}
-    with path.open(encoding="utf-8-sig", newline="") as f:  # utf-8-sig: a spreadsheet may save a BOM
-        reader = csv.reader(f)
-        header = next(reader, [])
-        if header != ["persona", "item", "score"]:
-            raise BenchError(f"{path}: the first line must be `persona,item,score` (comma-separated), not `{','.join(header)}`")
-        for line, row in enumerate(reader, start=2):
-            if not any(field.strip() for field in row):
-                continue
-            if len(row) != 3:
-                raise BenchError(f"{path}, line {line}: expected 3 fields (persona, item, score), got {len(row)}")
-            persona, item, score = (field.strip() for field in row)
-            key = slots.get((persona, item))
-            if key is None:
-                raise BenchError(f"{path}, line {line}: {persona} {item} isn't on the scoring sheets")
-            if key in scores:
-                raise BenchError(f"{path}, line {line}: {persona} {item} is there more than once")
-            if score not in {"", "1", "2", "3", "4", "5"}:
-                raise BenchError(f"{path}, line {line}: the score for {persona} {item} must be a whole number from 1 to 5, or blank; got `{score}`")
-            scores[key] = int(score) if score else None
+    try:
+        text = path.read_bytes().decode("utf-8-sig")  # utf-8-sig: a spreadsheet may save a BOM
+        if "\x00" in text:
+            raise ValueError("it has NUL bytes")
+    except ValueError as e:  # UnicodeDecodeError is one
+        raise BenchError(f"{path} can't be read as a UTF-8 CSV ({e}). Save it as CSV UTF-8, comma-separated.") from None
+    slots = {(slot.persona, item): (slot, item) for slot, item in expected}  # one pick per persona
+    scores: PickScores = {}
+    reader = csv.reader(io.StringIO(text, newline=""))
+    header = next(reader, [])
+    if header != ["persona", "item", "score"]:
+        raise BenchError(f"{path}: the first line must be `persona,item,score` (comma-separated), not `{','.join(header)}`")
+    for line, row in enumerate(reader, start=2):
+        if not any(field.strip() for field in row):
+            continue
+        if len(row) != 3:
+            raise BenchError(f"{path}, line {line}: expected 3 fields (persona, item, score), got {len(row)}")
+        persona, item, score = (field.strip() for field in row)
+        key = slots.get((persona, item))
+        if key is None:
+            raise BenchError(f"{path}, line {line}: {persona} {item} isn't on the scoring sheets")
+        if key in scores:
+            raise BenchError(f"{path}, line {line}: {persona} {item} is there more than once")
+        if score not in {"", "1", "2", "3", "4", "5"}:
+            raise BenchError(f"{path}, line {line}: the score for {persona} {item} must be a whole number from 1 to 5, or blank; got `{score}`")
+        scores[key] = int(score) if score else None
     absent = [f"{slot.persona} {item}" for slot, item in expected if (slot, item) not in scores]
     if absent:
         raise BenchError(f"{path}: rows missing for {', '.join(absent[:3])}{' …' if len(absent) > 3 else ''}. Leave a score blank rather than delete its row.")
