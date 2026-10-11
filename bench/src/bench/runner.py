@@ -52,17 +52,17 @@ def run_bench(
 ) -> Path:
     """Play every selected persona x run x agent, `run.concurrency` at a time. Returns the run folder."""
     config, personas = resolve_selection(config, root, agent_names, persona_ids, runs)
-    two_session = [p.id for p in personas if p.sessions == 2]
-    if two_session:
-        raise BenchError(f"two-session personas aren't supported yet (T3): {', '.join(two_session)}")
 
     run_dir = _new_run_dir(root / "runs", label)
     selection = {"agents": agent_names, "personas": [p.id for p in personas], "label": label}
     _write_config(run_dir, config, selection)
     client = LLMClient(config, provider, run_dir / "calls.jsonl", run_dir / "cost.json")  # writes cost.json
     try:
-        template = read_prompt(root, config.prompts.simulator)
-        _play_all(config, root, run_dir, client, template, agent_names, personas)
+        templates = (
+            read_prompt(root, config.prompts.simulator),
+            read_prompt(root, f"{config.prompts.simulator}_session_note"),
+        )
+        _play_all(config, root, run_dir, client, templates, agent_names, personas)
     finally:
         # §13: a run is complete only when every planned conversation finished and was judged.
         # The judge arrives with T7, so for now every run ends incomplete, on every exit path.
@@ -75,7 +75,7 @@ def _play_all(
     root: Path,
     run_dir: Path,
     client: LLMClient,
-    template: str,
+    templates: tuple[str, str],
     agent_names: list[str],
     personas: list[Persona],
 ) -> None:
@@ -92,9 +92,10 @@ def _play_all(
         try:
             client.check_budget()  # spend may have reached the cap without any call failing yet
             agent = make_agent(agent_name, client, config, root / "prompts")  # fresh per persona run
-            simulator = Simulator(client, persona, template, config.run.max_turns)
+            simulator = Simulator(client, persona, *templates, config.run.max_turns)
             transcript = run_dir / "transcripts" / f"{conversation_id}.jsonl"
-            _play(agent, simulator, transcript, f"{persona.id}/run{k}", config.run.max_turns, stop)
+            user_id = f"{persona.id}/run{k}"  # the same in every session, so an agent can recognise a returning user
+            _play(agent, simulator, transcript, user_id, persona.sessions, config.run.max_turns, stop)
         except Exception as e:
             stop.set()
             failures.append(f"{conversation_id}: {exception_text(e)}")
@@ -139,11 +140,17 @@ class _RunStopping(Exception):
 
 
 def _play(
-    agent: Agent, simulator: Simulator, transcript: Path, user_id: str, max_turns: int, stop: threading.Event
+    agent: Agent,
+    simulator: Simulator,
+    transcript: Path,
+    user_id: str,
+    sessions: int,
+    max_turns: int,
+    stop: threading.Event,
 ) -> None:
+    """Play every session of one persona run into one transcript. Turn numbers restart each session."""
     transcript.parent.mkdir(parents=True, exist_ok=True)
-    agent.start_session(user_id, 1)
-    conversation: Conversation = []
+    earlier: Conversation = []  # what was said in the sessions before
     ended_by = "max_turns"
     with transcript.open("w", encoding="utf-8") as out:
 
@@ -152,19 +159,25 @@ def _play(
             out.flush()
 
         try:
-            for turn in range(1, max_turns + 1):
-                if stop.is_set():
-                    raise _RunStopping
-                sim = simulator.next_message(turn, conversation)
-                if sim.text or not sim.ended:
-                    write(_message(turn, "user", sim.text, sim.usage, {}))
-                    conversation.append(("user", sim.text))
-                if sim.ended:
-                    ended_by = "simulator"  # the person left: no agent reply after their last message
-                    break
-                reply = agent.respond(sim.text)
-                write(_message(turn, "agent", reply.reply, reply.usage, reply.meta))
-                conversation.append(("agent", reply.reply))
+            for session in range(1, sessions + 1):
+                agent.start_session(user_id, session)
+                simulator.start_session(session, earlier)
+                conversation: Conversation = []
+                ended_by = "max_turns"
+                for turn in range(1, max_turns + 1):
+                    if stop.is_set():
+                        raise _RunStopping
+                    sim = simulator.next_message(turn, conversation)
+                    if sim.text or not sim.ended:
+                        write(_message(session, turn, "user", sim.text, sim.usage, {}))
+                        conversation.append(("user", sim.text))
+                    if sim.ended:
+                        ended_by = "simulator"  # the person left: no agent reply after their last message
+                        break
+                    reply = agent.respond(sim.text)
+                    write(_message(session, turn, "agent", reply.reply, reply.usage, reply.meta))
+                    conversation.append(("agent", reply.reply))
+                earlier += conversation
         except _RunStopping:  # not this conversation's failure: keep what happened, report nothing
             write({"type": "end", "status": "truncated", "ended_by": "stopped"})
             return
@@ -179,10 +192,10 @@ def _play(
         write({"type": "end", "status": "complete", "ended_by": ended_by})
 
 
-def _message(turn: int, role: str, text: str, usage: Usage, meta: dict[str, Any]) -> dict[str, Any]:
+def _message(session: int, turn: int, role: str, text: str, usage: Usage, meta: dict[str, Any]) -> dict[str, Any]:
     return {
         "type": "message",
-        "session": 1,
+        "session": session,
         "turn": turn,
         "role": role,
         "text": text,

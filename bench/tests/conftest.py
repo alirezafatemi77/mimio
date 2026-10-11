@@ -51,12 +51,13 @@ class EchoAgent:
     """A simple fake agent for tests, registered through the §7 interface. Makes no model calls."""
 
     name = "echo"
+    sessions_started: list[tuple[str, int]] = []  # every start_session call, across instances
 
     def __init__(self, client: LLMClient, config: Config, prompts: Path) -> None:
         pass
 
     def start_session(self, user_id: str, session_no: int) -> None:
-        pass
+        EchoAgent.sessions_started.append((user_id, session_no))
 
     def respond(self, user_message: str) -> AgentTurn:
         return AgentTurn(reply=f"echo: {user_message}", usage=Usage(tokens_in=0, tokens_out=0, latency_ms=0, calls=0))
@@ -64,6 +65,7 @@ class EchoAgent:
 
 @pytest.fixture
 def echo_agent() -> Iterator[str]:
+    EchoAgent.sessions_started.clear()
     register(EchoAgent.name, EchoAgent)
     yield EchoAgent.name
     unregister(EchoAgent.name)
@@ -74,3 +76,16 @@ def add_persona(root: Path, persona_id: str, **changes: object) -> None:
     data = yaml.safe_load((FIXTURE_PERSONAS / "p07_reassurance.yaml").read_text())
     data.update(id=persona_id, **changes)
     (root / "personas" / f"{persona_id}.yaml").write_text(yaml.safe_dump(data))
+
+
+RETURNING: dict[str, Any] = dict(
+    sessions=2,
+    criteria=["C7", "C3"],
+    opening=["hi, my manager keeps piling work on me", "hi again, i talked to my manager on thursday"],
+    between_sessions="Talked to the manager on Thursday; it went better than feared.",
+)
+
+
+def add_returning_persona(root: Path, persona_id: str = "p12_returning") -> None:
+    """A two-session persona: the p07 fixture with two openings and a week in between."""
+    add_persona(root, persona_id, **RETURNING)
