@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict
 
 from bench.config import ROLES, Config, Role
 from bench.errors import BenchError, exception_text
+from bench.files import write_atomic
 
 
 class _Frozen(BaseModel):
@@ -181,9 +182,7 @@ class LLMClient:
             "spent_usd": self.spent_usd,
             "by_role": {role: spend.model_dump() for role, spend in self._by_role.items()},
         }
-        partial = self._cost_file.with_name(self._cost_file.name + ".tmp")
-        partial.write_text(json.dumps(cost, indent=2) + "\n", encoding="utf-8")
-        os.replace(partial, self._cost_file)  # atomic: a reader never sees half a file
+        write_atomic(self._cost_file, json.dumps(cost, indent=2) + "\n")
 
     def _log(self, line: dict[str, object]) -> None:
         """Append one call to calls.jsonl. Call with the lock held."""

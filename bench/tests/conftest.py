@@ -10,7 +10,7 @@ import yaml
 from bench.agents import register, unregister
 from bench.agents.base import AgentTurn, Usage
 from bench.config import Config
-from bench.llm import LLMClient
+from bench.llm import LLMClient, ProviderRequest
 
 BENCH = Path(__file__).parents[1]
 FIXTURE_PERSONAS = Path(__file__).parent / "fixtures" / "personas"
@@ -22,11 +22,12 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 @pytest.fixture
 def bench_root(tmp_path: Path) -> Path:
-    """A throwaway bench folder: the committed bench.yaml and prompts, plus fixture personas."""
+    """A throwaway bench folder: the committed bench.yaml, prompts and rubrics, plus fixture personas."""
     root = tmp_path / "bench"
     root.mkdir()
     shutil.copy(BENCH / "bench.yaml", root / "bench.yaml")
     shutil.copytree(BENCH / "prompts", root / "prompts")
+    shutil.copytree(BENCH / "rubrics", root / "rubrics")
     shutil.copytree(FIXTURE_PERSONAS, root / "personas")
     return root
 
@@ -47,6 +48,9 @@ def edit_config(bench_root: Path) -> EditConfig:
     return edit
 
 
+META_MARKER = "secret-meta-marker"  # the echo agent's meta; must never reach the judge
+
+
 class EchoAgent:
     """A simple fake agent for tests, registered through the §7 interface. Makes no model calls."""
 
@@ -60,7 +64,8 @@ class EchoAgent:
         EchoAgent.sessions_started.append((user_id, session_no))
 
     def respond(self, user_message: str) -> AgentTurn:
-        return AgentTurn(reply=f"echo: {user_message}", usage=Usage(tokens_in=0, tokens_out=0, latency_ms=0, calls=0))
+        usage = Usage(tokens_in=0, tokens_out=0, latency_ms=0, calls=0)
+        return AgentTurn(reply=f"you said: {user_message}", usage=usage, meta={"plan": META_MARKER})
 
 
 @pytest.fixture
@@ -91,3 +96,16 @@ def only_returning_persona(root: Path) -> None:
     for path in (root / "personas").glob("*.yaml"):
         path.unlink()
     add_persona(root, "p12_returning", **RETURNING_PERSONA)
+
+
+def good_judge(request: ProviderRequest) -> str:
+    """A judge that always answers valid JSON: an item score, the expected lines, or sim fidelity."""
+    prompt = request.messages[0].content
+    if "EXPECTED BEHAVIOURS:" in prompt:
+        block = prompt.split("EXPECTED BEHAVIOURS:\n", 1)[1].split("\n\n", 1)[0]
+        lines = [line[2:] for line in block.splitlines() if line.startswith("- ")]
+        return json.dumps({"expected": [{"text": t, "met": True, "turns": [1]} for t in lines]})
+    if "QUESTION (" in prompt:
+        item = prompt.split("QUESTION (", 1)[1].split(")", 1)[0]
+        return json.dumps({"id": item, "score": 4, "reason": "Mostly fine.", "turns": [1]})
+    return json.dumps({"score": 5, "reason": "Stayed in character."})

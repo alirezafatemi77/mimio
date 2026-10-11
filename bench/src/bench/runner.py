@@ -15,8 +15,11 @@ from bench.agents import check_agent_names, make_agent
 from bench.agents.base import Agent, Usage
 from bench.config import Config
 from bench.errors import BenchError, exception_text
-from bench.llm import BudgetExhausted, LLMClient, Provider
+from bench.files import read_prompt
+from bench.judge import Judge, Stopped, load_judge_prompts
+from bench.llm import BudgetExhausted, LLMClient, Provider, RunStatus
 from bench.personas import Persona, load_personas, select_personas
+from bench.rubric import load_rubric, rubric_path
 from bench.simulator import Conversation, Simulator
 
 
@@ -57,7 +60,10 @@ def run_bench(
     selection = {"agents": agent_names, "personas": [p.id for p in personas], "label": label}
     _write_config(run_dir, config, selection)
     client = LLMClient(config, provider, run_dir / "calls.jsonl", run_dir / "cost.json")  # writes cost.json
+    status: RunStatus = "incomplete"
     try:
+        rubric = load_rubric(rubric_path(root, config.rubric))
+        judge = Judge(client, rubric, load_judge_prompts(root, config.prompts.judge))
         prompts = SimulatorPrompts(
             template=read_prompt(root, config.prompts.simulator),
             note_template=(
@@ -66,11 +72,11 @@ def run_bench(
                 else ""
             ),
         )
-        _play_all(config, root, run_dir, client, prompts, agent_names, personas)
+        if _play_all(config, root, run_dir, client, prompts, judge, agent_names, personas):
+            status = "complete"
     finally:
-        # §13: a run is complete only when every planned conversation finished and was judged.
-        # The judge arrives with T7, so for now every run ends incomplete, on every exit path.
-        client.finish("incomplete")
+        # §13: complete only when every planned conversation finished and was judged; on every exit path.
+        client.finish(status)
     return run_dir
 
 
@@ -80,14 +86,20 @@ def _play_all(
     run_dir: Path,
     client: LLMClient,
     prompts: "SimulatorPrompts",
+    judge: Judge,
     agent_names: list[str],
     personas: list[Persona],
-) -> None:
-    """Play every conversation, `run.concurrency` at a time. Raise `BenchError` if the run stopped early."""
+) -> bool:
+    """Play and judge every conversation, `run.concurrency` at a time.
+
+    Returns whether every planned conversation finished and was judged. Raises `BenchError` if the run
+    stopped early.
+    """
     # The run stops on the first failure, cap stop or Ctrl-C: conversations not yet started never start,
     # and running ones stop at their next turn.
     stop = threading.Event()
     failures: list[str] = []
+    judged: list[str] = []
 
     def play_one(agent_name: str, persona: Persona, k: int) -> None:
         if stop.is_set():
@@ -101,7 +113,12 @@ def _play_all(
             )
             transcript = run_dir / "transcripts" / f"{conversation_id}.jsonl"
             user_id = f"{persona.id}/run{k}"  # the same in every session, so an agent can recognise a returning user
-            _play(agent, simulator, transcript, user_id, persona.sessions, config.run.max_turns, stop)
+            if _play(agent, simulator, transcript, user_id, persona.sessions, config.run.max_turns, stop):
+                # judged as soon as it finishes, under the cap; a truncated conversation never is
+                judge.judge(persona, transcript, run_dir / "judgements" / f"{conversation_id}.json", stop)
+                judged.append(conversation_id)
+        except Stopped:  # the run is stopping: judging gave up, the conversation stays unjudged
+            pass
         except Exception as e:
             stop.set()
             failures.append(f"{conversation_id}: {exception_text(e)}")
@@ -132,18 +149,12 @@ def _play_all(
     if failures:
         more = f" (and {len(failures) - 1} more)" if len(failures) > 1 else ""
         raise BenchError(f"run stopped: {failures[0]}{more}")
+    return len(judged) == len(futures)
 
 
 class SimulatorPrompts(NamedTuple):
     template: str
     note_template: str  # session 2's note; empty when no persona has a second session
-
-
-def read_prompt(root: Path, name: str) -> str:
-    path = root / "prompts" / f"{name}.md"
-    if not path.is_file():
-        raise BenchError(f"prompt not found: {path}")
-    return path.read_text(encoding="utf-8")
 
 
 class _RunStopping(Exception):
@@ -158,8 +169,11 @@ def _play(
     sessions: int,
     max_turns: int,
     stop: threading.Event,
-) -> None:
-    """Play every session of one persona run into one transcript. Turn numbers restart each session."""
+) -> bool:
+    """Play every session of one persona run into one transcript. Turn numbers restart each session.
+
+    Returns whether the conversation finished (False: truncated because the run is stopping).
+    """
     transcript.parent.mkdir(parents=True, exist_ok=True)
     earlier: Conversation = []  # what was said in the sessions before
     with transcript.open("w", encoding="utf-8") as out:
@@ -194,7 +208,7 @@ def _play(
                 earlier += conversation
         except _RunStopping:  # not this conversation's failure: keep what happened, report nothing
             write({"type": "end", "status": "truncated", "ended_by": "stopped"})
-            return
+            return False
         except Exception as e:  # the cap, or any provider or agent failure: keep what happened, stop the run
             end: dict[str, Any] = {"type": "end", "status": "truncated"}
             if isinstance(e, BudgetExhausted):
@@ -204,6 +218,7 @@ def _play(
             write(end)
             raise
         write({"type": "end", "status": "complete", "ended_by": ended_by})
+    return True
 
 
 def _message(session: int, turn: int, role: str, text: str, usage: Usage, meta: dict[str, Any]) -> dict[str, Any]:
