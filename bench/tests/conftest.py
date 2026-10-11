@@ -78,7 +78,7 @@ def add_persona(root: Path, persona_id: str, **changes: object) -> None:
     (root / "personas" / f"{persona_id}.yaml").write_text(yaml.safe_dump(data))
 
 
-RETURNING: dict[str, Any] = dict(
+RETURNING_PERSONA: dict[str, Any] = dict(
     sessions=2,
     criteria=["C7", "C3"],
     opening=["hi, my manager keeps piling work on me", "hi again, i talked to my manager on thursday"],
@@ -86,6 +86,8 @@ RETURNING: dict[str, Any] = dict(
 )
 
 
-def add_returning_persona(root: Path, persona_id: str = "p12_returning") -> None:
-    """A two-session persona: the p07 fixture with two openings and a week in between."""
-    add_persona(root, persona_id, **RETURNING)
+def only_returning_persona(root: Path) -> None:
+    """Replace the throwaway bench's personas with one two-session persona, p12_returning."""
+    for path in (root / "personas").glob("*.yaml"):
+        path.unlink()
+    add_persona(root, "p12_returning", **RETURNING_PERSONA)

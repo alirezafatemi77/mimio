@@ -516,7 +516,7 @@ The provider doesn't publish rate limits, so concurrency starts at 4 and is lowe
       judge.py  metrics.py  compare.py  validate.py  report.py  cli.py
       agents/  base.py  baseline.py
     personas/                p01_*.yaml … p14_*.yaml
-    prompts/                 baseline_v1.md  simulator_v1.md  judge_v1/{item,expected,fidelity}.md
+    prompts/                 baseline_v1.md (+ _earlier.md)  simulator_v1.md (+ _session_note.md)  judge_v1/{item,expected,fidelity}.md
     rubrics/                 v1.yaml
     tests/
     runs/                    (git-ignored)
@@ -632,8 +632,9 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 
 **Made (2026-10-11, v10, while building T3)**
 - **Sessions:** a two-session persona plays both sessions in one persona run, on the same agent instance, with the same `user_id` (`<persona>/run<k>`). `start_session` is called with 1, then 2. Turn numbers restart each session; one `end` line closes the conversation (§7, §14).
-- **Simulator, session 2:** the session note text lives next to the prompt, as `prompts/simulator_v1_session_note.md`, so it is versioned with it. The earlier transcript is written as `You:` and `Assistant:` lines (§6, Appendix B).
-- **Baseline, session 2:** the system message is the frozen prompt, then the heading and the earlier session as `User:` and `Assistant:` lines; then the new session as normal messages (§8, Appendix A).
+- **Simulator, session 2:** the session note text lives next to the prompt, as `prompts/simulator_v1_session_note.md`, so it is versioned with it; it is only read when a run has a two-session persona. The earlier transcript is written as `You:` and `Assistant:` lines. `between_sessions` gets a full stop only if it doesn't already end a sentence (§6, Appendix B).
+- **Baseline, session 2:** the system message is the frozen prompt, then the Appendix A heading on its own line and the earlier session as `User:` and `Assistant:` lines; then the new session as normal messages. That framing is `prompts/baseline_v1_earlier.md`, versioned with the baseline prompt (§8, Appendix A).
+- **Judging two sessions:** transcripts restart turn numbers each session; T7 numbers turns continuously across sessions for the judge (§10.1) and maps them back.
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.

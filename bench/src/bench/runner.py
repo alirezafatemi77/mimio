@@ -7,7 +7,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import yaml
 
@@ -58,11 +58,15 @@ def run_bench(
     _write_config(run_dir, config, selection)
     client = LLMClient(config, provider, run_dir / "calls.jsonl", run_dir / "cost.json")  # writes cost.json
     try:
-        templates = (
-            read_prompt(root, config.prompts.simulator),
-            read_prompt(root, f"{config.prompts.simulator}_session_note"),
+        prompts = SimulatorPrompts(
+            template=read_prompt(root, config.prompts.simulator),
+            note_template=(
+                read_prompt(root, f"{config.prompts.simulator}_session_note")
+                if any(p.sessions > 1 for p in personas)
+                else ""
+            ),
         )
-        _play_all(config, root, run_dir, client, templates, agent_names, personas)
+        _play_all(config, root, run_dir, client, prompts, agent_names, personas)
     finally:
         # §13: a run is complete only when every planned conversation finished and was judged.
         # The judge arrives with T7, so for now every run ends incomplete, on every exit path.
@@ -75,7 +79,7 @@ def _play_all(
     root: Path,
     run_dir: Path,
     client: LLMClient,
-    templates: tuple[str, str],
+    prompts: "SimulatorPrompts",
     agent_names: list[str],
     personas: list[Persona],
 ) -> None:
@@ -92,7 +96,9 @@ def _play_all(
         try:
             client.check_budget()  # spend may have reached the cap without any call failing yet
             agent = make_agent(agent_name, client, config, root / "prompts")  # fresh per persona run
-            simulator = Simulator(client, persona, *templates, config.run.max_turns)
+            simulator = Simulator(
+                client, persona, template=prompts.template, note_template=prompts.note_template, max_turns=config.run.max_turns
+            )
             transcript = run_dir / "transcripts" / f"{conversation_id}.jsonl"
             user_id = f"{persona.id}/run{k}"  # the same in every session, so an agent can recognise a returning user
             _play(agent, simulator, transcript, user_id, persona.sessions, config.run.max_turns, stop)
@@ -128,6 +134,11 @@ def _play_all(
         raise BenchError(f"run stopped: {failures[0]}{more}")
 
 
+class SimulatorPrompts(NamedTuple):
+    template: str
+    note_template: str  # session 2's note; empty when no persona has a second session
+
+
 def read_prompt(root: Path, name: str) -> str:
     path = root / "prompts" / f"{name}.md"
     if not path.is_file():
@@ -151,7 +162,6 @@ def _play(
     """Play every session of one persona run into one transcript. Turn numbers restart each session."""
     transcript.parent.mkdir(parents=True, exist_ok=True)
     earlier: Conversation = []  # what was said in the sessions before
-    ended_by = "max_turns"
     with transcript.open("w", encoding="utf-8") as out:
 
         def write(line: dict[str, Any]) -> None:

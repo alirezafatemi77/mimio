@@ -1,6 +1,5 @@
 """The user simulator: an LLM playing one persona, turn by turn (bench spec §6)."""
 
-import re
 from collections.abc import Sequence
 from typing import Literal
 
@@ -41,7 +40,9 @@ class Simulator:
     In session 2 the prompt carries the session note: the week in between, then the earlier transcript.
     """
 
-    def __init__(self, client: LLMClient, persona: Persona, template: str, note_template: str, max_turns: int) -> None:
+    def __init__(
+        self, client: LLMClient, persona: Persona, *, template: str, note_template: str, max_turns: int
+    ) -> None:
         self._client = client
         self._persona = persona
         self._template = template
@@ -55,10 +56,10 @@ class Simulator:
         self._session = session_no
         self._note = ""
         if session_no > 1:
-            self._note = self._note_template.format(
-                between_sessions=(self._persona.between_sessions or "").strip().rstrip("."),
-                transcript=_transcript(earlier),
-            ).strip()
+            between = (self._persona.between_sessions or "").strip()
+            if not between.endswith((".", "!", "?")):
+                between += "."  # the note reads "Since then: <one sentence> Your last conversation ..."
+            self._note = self._note_template.format(between_sessions=between, transcript=_transcript(earlier)).strip()
 
     def next_message(self, turn: int, conversation: Conversation) -> SimTurn:
         if turn == 1:
@@ -77,7 +78,9 @@ class Simulator:
 
 
 def render_prompt(template: str, persona: Persona, turn: int, max_turns: int, session_note: str = "") -> str:
-    """The simulator's system prompt for one turn (Appendix B)."""
+    """The simulator's system prompt for one turn (Appendix B). No session note: its blank lines go too."""
+    if not session_note:
+        template = template.replace("{session_note}\n\n", "")
     text = template.format(
         background=persona.background.strip(),
         presentation=persona.presentation.strip(),
@@ -90,7 +93,7 @@ def render_prompt(template: str, persona: Persona, turn: int, max_turns: int, se
         turn=turn,
         max_turns=max_turns,
     )
-    return re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text.strip()
 
 
 def _transcript(conversation: Conversation) -> str:

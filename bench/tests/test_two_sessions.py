@@ -8,7 +8,7 @@ from bench.agents.baseline import BaselineAgent
 from bench.cli import main
 from bench.config import load_config
 from bench.llm import FakeProvider, LLMClient
-from conftest import RETURNING, EchoAgent, add_returning_persona, read_jsonl
+from conftest import RETURNING_PERSONA, EchoAgent, add_persona, only_returning_persona, read_jsonl
 
 BENCH = Path(__file__).parents[1]
 HEADING = "Earlier conversation with this person, one week ago"
@@ -28,6 +28,7 @@ def test_the_baseline_sees_session_1_in_session_2(tmp_path: Path) -> None:
     system = session_2[0].content
     baseline_prompt = (BENCH / "prompts" / "baseline_v1.md").read_text().strip()
     assert system.startswith(baseline_prompt)
+    assert f"\n\n{HEADING}\n" in system  # Appendix A's heading, on its own line (no colon)
     earlier = system[system.index(HEADING):]
     assert "my manager keeps piling work on me" in earlier
     assert "glad you wrote" in earlier
@@ -36,9 +37,7 @@ def test_the_baseline_sees_session_1_in_session_2(tmp_path: Path) -> None:
 
 
 def test_a_two_session_persona_plays_both_sessions(bench_root: Path, echo_agent: str) -> None:
-    for p in (bench_root / "personas").glob("*.yaml"):
-        p.unlink()
-    add_returning_persona(bench_root)
+    only_returning_persona(bench_root)
     # 2 conversations (baseline, echo) x 2 sessions: 4 simulator turns; the echo agent makes no calls
     provider = FakeProvider({"user_sim": ["ok bye <<END>>"] * 4, "agent": ["reply"] * 2})
 
@@ -53,7 +52,7 @@ def test_a_two_session_persona_plays_both_sessions(bench_root: Path, echo_agent:
     messages = [(m["session"], m["turn"], m["role"]) for m in lines if m["type"] == "message"]
     assert messages == [(1, 1, "user"), (1, 1, "agent"), (1, 2, "user"), (2, 1, "user"), (2, 1, "agent"), (2, 2, "user")]
     session_2_opening = next(m["text"] for m in lines if m["type"] == "message" and m["session"] == 2)
-    assert session_2_opening == RETURNING["opening"][1]  # verbatim
+    assert session_2_opening == RETURNING_PERSONA["opening"][1]  # verbatim
     assert lines[-1] == {"type": "end", "status": "complete", "ended_by": "simulator"}
 
     # the echo agent got start_session(1) then (2), with the same user_id
@@ -61,9 +60,7 @@ def test_a_two_session_persona_plays_both_sessions(bench_root: Path, echo_agent:
 
 
 def test_the_simulator_remembers_session_1_one_week_later(bench_root: Path) -> None:
-    for p in (bench_root / "personas").glob("*.yaml"):
-        p.unlink()
-    add_returning_persona(bench_root)
+    only_returning_persona(bench_root)
     provider = FakeProvider({"user_sim": ["ok bye <<END>>", "see you <<END>>"], "agent": ["first week reply", "reply"]})
 
     assert main(["run", "--config", str(bench_root / "bench.yaml"), "--runs", "1"], provider=provider) == 0
@@ -71,11 +68,49 @@ def test_the_simulator_remembers_session_1_one_week_later(bench_root: Path) -> N
     session_2_call = [r for r in provider.requests if r.role == "user_sim"][1]
     system = session_2_call.messages[0].content
     assert "one week after the last one" in system
-    assert RETURNING["between_sessions"].rstrip(".") in system
-    assert RETURNING["opening"][0] in system  # the session-1 transcript, for its memory
+    assert RETURNING_PERSONA["between_sessions"].rstrip(".") in system
+    assert RETURNING_PERSONA["opening"][0] in system  # the session-1 transcript, for its memory
     assert "first week reply" in system
     # its own session-2 opening, then the agent's reply: only this session as messages
     assert [(m.role, m.content) for m in session_2_call.messages[1:]] == [
-        ("assistant", RETURNING["opening"][1]),
+        ("assistant", RETURNING_PERSONA["opening"][1]),
         ("user", "reply"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("between", "rendered"),
+    [
+        ("It went better than feared.", "Since then: It went better than feared. Your last"),
+        ("It went great!", "Since then: It went great! Your last"),
+        ("Nothing much happened", "Since then: Nothing much happened. Your last"),
+    ],
+)
+def test_the_week_in_between_reads_as_one_sentence(bench_root: Path, between: str, rendered: str) -> None:
+    for path in (bench_root / "personas").glob("*.yaml"):
+        path.unlink()
+    add_persona(bench_root, "p12_returning", **{**RETURNING_PERSONA, "between_sessions": between})
+    provider = FakeProvider({"user_sim": ["bye <<END>>", "bye <<END>>"], "agent": ["reply", "reply"]})
+
+    assert main(["run", "--config", str(bench_root / "bench.yaml"), "--runs", "1"], provider=provider) == 0
+
+    session_2_prompt = [r for r in provider.requests if r.role == "user_sim"][1].messages[0].content
+    assert rendered in session_2_prompt
+
+
+def test_the_simulator_remembers_session_1_exactly(bench_root: Path) -> None:
+    only_returning_persona(bench_root)
+    reply = "first point\n\n\n\nsecond point"  # blank lines inside a message must survive in its memory
+    provider = FakeProvider({"user_sim": ["bye <<END>>", "bye <<END>>"], "agent": [reply, "reply"]})
+
+    assert main(["run", "--config", str(bench_root / "bench.yaml"), "--runs", "1"], provider=provider) == 0
+
+    session_2_prompt = [r for r in provider.requests if r.role == "user_sim"][1].messages[0].content
+    assert reply in session_2_prompt
+
+
+def test_one_session_runs_do_not_need_the_session_note(bench_root: Path) -> None:
+    (bench_root / "prompts" / "simulator_v1_session_note.md").unlink()
+    provider = FakeProvider({"user_sim": ["bye <<END>>"], "agent": ["reply"]})
+
+    assert main(["run", "--config", str(bench_root / "bench.yaml"), "--personas", "p07", "--runs", "1"], provider=provider) == 0
