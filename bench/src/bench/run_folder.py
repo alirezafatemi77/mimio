@@ -169,9 +169,13 @@ class RunFolder:
             shutil.copyfile(source / f"{persona.id}.yaml", folder / f"{persona.id}.yaml")
 
     def snapshot_rubric(self, version: str) -> None:
-        """Copy the rubric the run is (re-)judged under, so its status is read as it was then."""
+        """Copy the rubric a judging round (the run, or `judge --all`) is judged under, so the report reads
+        its status as it was then. A plain `bench judge` finishes the round under the same copy."""
+        source = self.bench_root / "rubrics" / f"{version}.yaml"
+        if not source.is_file():
+            raise BenchError(f"{source}: rubric {version} not found")
         (self.path / "rubrics").mkdir(exist_ok=True)
-        shutil.copyfile(self.bench_root / "rubrics" / f"{version}.yaml", self.path / "rubrics" / f"{version}.yaml")
+        shutil.copyfile(source, self.path / "rubrics" / f"{version}.yaml")
 
     def rubric_file(self, version: str) -> Path:
         """The run's own copy of a rubric; the bench folder's for a run made before copies were kept."""

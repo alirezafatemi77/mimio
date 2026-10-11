@@ -1,5 +1,6 @@
 """report.md (§15): written at the end of a run; `bench report` rebuilds it from files with no model calls."""
 
+import csv
 import json
 from pathlib import Path
 from typing import Any
@@ -215,3 +216,47 @@ def test_the_code_summary_covers_turns_endings_and_retries(bench_root: Path) -> 
     assert "| user_turns | 2.00 |" in text  # the opening, then "ok, bye"
     assert "| ended by | simulator 2 |" in text
     assert "| retries (total) | 0 |" in text and "| failed calls (total) | 0 |" in text
+
+
+def test_a_plain_judge_keeps_the_rubric_of_the_round(bench_root: Path) -> None:
+    _, run_dir = run(bench_root, good_judge, "--personas", "p07", "--runs", "1")
+    for path in (run_dir / "personas").glob("*.yaml"):
+        path.write_text(path.read_text().replace("status: draft", "status: approved"))
+    live = bench_root / "rubrics" / "v1.yaml"
+    live.write_text(live.read_text().replace("status: draft", "status: approved"))  # approved only later
+
+    assert main(["judge", str(run_dir)], provider=FakeProvider({})) == 0  # nothing to judge: no call
+    assert "Exploratory / Unvalidated" in report(run_dir)  # still judged under the draft
+
+    assert main(["judge", str(run_dir), "--all"], provider=FakeProvider({"judge": good_judge})) == 0
+    assert "**Evaluation status: Validated**" in report(run_dir)  # a new round, judged under the approved rubric
+
+
+def test_a_missing_rubric_version_fails_before_a_new_round_starts(bench_root: Path) -> None:
+    _, run_dir = run(bench_root, good_judge, "--personas", "p07", "--runs", "1")
+
+    assert main(["judge", str(run_dir), "--all", "--rubric", "v9"], provider=FakeProvider({})) == 1
+
+    assert yaml.safe_load((run_dir / "config.yaml").read_text())["judgement_round"] == 1  # nothing turned stale
+
+
+@pytest.mark.parametrize("damage", ["unreadable line", "lost line"])
+def test_usage_from_a_damaged_call_log_is_unknown_not_zero(bench_root: Path, edit_config: EditConfig, damage: str) -> None:
+    edit_config(lambda c: c["prices_usd_per_mtok"].update({"<agent-model-id>": {"in": 0.0, "out": 1000.0}}))
+    _, run_dir = run(bench_root, good_judge, "--personas", "p07", "--runs", "1")
+    lines = (run_dir / "calls.jsonl").read_text().splitlines()
+    n = next(i for i, line in enumerate(lines) if json.loads(line)["role"] == "agent")  # the only agent call
+    if damage == "unreadable line":
+        lines[n] = lines[n][:30]
+    else:
+        del lines[n]  # cost.json still shows it
+    (run_dir / "calls.jsonl").write_text("".join(line + "\n" for line in lines))
+
+    assert main(["report", str(run_dir)], provider=None) == 0
+
+    text = report(run_dir)
+    assert "| Spend | unknown" in text
+    for name in ["agent cost (total)", "judge cost (total)", "failed calls (total)", "retries (total)"]:
+        assert f"| {name} | unknown |" in text
+    (row,) = csv.DictReader((run_dir / "metrics.csv").read_text().splitlines())
+    assert row["agent_cost_usd"] == "" and row["agent_tokens_out"] == ""

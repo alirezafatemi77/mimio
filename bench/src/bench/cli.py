@@ -101,6 +101,8 @@ def _judge(args: argparse.Namespace, provider: Provider | None) -> RunSummary:
     # --all starts a new judging round: every earlier judgement is then stale until judged again
     record = record._replace(config=config, round=record.round + 1 if args.rejudge_all else record.round)
     provider = provider or real_provider(config)
+    if args.rejudge_all:  # the new round is judged under the rubric as it is now; a plain judge keeps its round's copy
+        folder.snapshot_rubric(config.rubric)
     folder.log_judging(record, args.rejudge_all)
     return judge_run(folder, record, provider)
 

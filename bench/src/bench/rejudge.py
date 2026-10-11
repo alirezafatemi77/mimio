@@ -18,7 +18,6 @@ def judge_run(folder: RunFolder, record: RunRecord, provider: Provider) -> RunSu
     """Judge every finished conversation without a current judgement (this round, these versions)."""
     root = folder.bench_root
     config = record.config
-    folder.snapshot_rubric(config.rubric)  # judged under this rubric now: the report reads its status as of now
     personas = folder.personas(record.personas)
     spent = recover_spent(folder.calls_log, folder.cost_file)  # fails closed before any API call
     client = LLMClient(config, provider, folder.calls_log, folder.cost_file, spent=spent)
