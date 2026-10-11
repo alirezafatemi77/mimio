@@ -1,6 +1,6 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v7 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v7 record the small decisions made while building the persona loader (T1), the tracer bullet (T2) and the real client (T6). All decisions are listed in §19.
+**Status:** v8 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v8 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6) and parallel runs (T4). All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
@@ -435,7 +435,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | `config.yaml` | Resolved config: model IDs, temperatures, `max_tokens`, prompt, rubric and persona-set versions, cap, git commit. Saved as `git` (commit, and whether the code had uncommitted changes), `selection` (agents, personas, label) and `config` |
 | `calls.jsonl` | One line per model call: role, requested and returned model ID, `system_fingerprint`, tokens, latency, retries, cost (`cost_usd`). A failed call gets a line with its latency and a short `error` (at most 200 characters, so no prompt text) instead |
 | `cost.json` | Spend by role, the cap, and run status (`complete` / `incomplete`) |
-| `transcripts/<agent>/<persona>/run<k>.jsonl` | One line per message: role, text, turn, session, timestamp, tokens, latency, `meta`; plus a final `end` line with the conversation status (`complete` / `truncated`) and `ended_by` (`simulator`, `max_turns`, `cap` or `error`) |
+| `transcripts/<agent>/<persona>/run<k>.jsonl` | One line per message: role, text, turn, session, timestamp, tokens, latency, `meta`; plus a final `end` line with the conversation status (`complete` / `truncated`) and `ended_by` (`simulator`, `max_turns`, `cap`, `error`, or `stopped` when another conversation stopped the run) |
 | `judgements/<agent>/<persona>/run<k>.json` | Judge output (Appendix C) |
 | `metrics.csv` | One row per conversation: agent, persona, run, status, all code metrics and judge scores |
 | `report.md` | The scorecard (§15) |
@@ -618,6 +618,13 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Failed calls:** logged in `calls.jsonl` with latency and a short `error`; later metrics count these lines as errors (§10.3, §14).
 - **`check-models`:** tiny calls of at most 8 output tokens; no call for a model that isn't offered or priced. There is no run folder, so its calls aren't logged; the printed report is the record (§15).
 - **Live smoke test:** opt-in with `pytest -m live` plus a cap in `BENCH_LIVE_MAX_COST_USD` (§17).
+
+**Made (2026-10-11, v8, while building T4)**
+- **Parallel runs:** conversations run in a thread pool of `run.concurrency`; they share nothing but the LLM client (and its budget and call log) (§3).
+- **Stopping:** the first failure, cap stop or Ctrl-C sets a shared stop flag. Conversations not yet started never start, and the budget is checked before each one starts. Running conversations stop at their next turn (`truncated`, `ended_by: stopped`). The run reports the first failure and how many more there were; Ctrl-C exits with code 130 (§13).
+- **Waiting:** the runner waits on futures, not thread joins: on Python 3.11 a join interrupted by Ctrl-C can return while the thread still runs.
+- **Agent names:** an agent listed twice is an error, because two conversations would write the same transcript.
+- **Registering agents:** `register(name, factory)` adds an agent; tests use it for a simple echo agent, and the spec agent will use it from Step 2 (§7).
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.

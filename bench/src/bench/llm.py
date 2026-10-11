@@ -18,7 +18,7 @@ from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, ConfigDict
 
 from bench.config import Config, Role
-from bench.errors import BenchError
+from bench.errors import BenchError, exception_text
 
 
 class _Frozen(BaseModel):
@@ -88,6 +88,13 @@ class LLMClient:
     def spent_usd(self) -> float:
         return self._spent_usd
 
+    def check_budget(self) -> None:
+        """Raise `BudgetExhausted` if spend has reached the cap."""
+        cap = self._config.run.max_cost_usd
+        with self._lock:
+            if cap is not None and self._spent_usd >= cap:
+                raise BudgetExhausted(f"spending cap reached: ${self._spent_usd:.4f} of ${cap:.4f}")
+
     def complete(self, role: Role, messages: list[Message], max_tokens: int | None = None) -> CallResult:
         """One call for `role`. `max_tokens` can lower the role's limit (for tiny check calls), never raise it."""
         limit = self._config.max_tokens_for(role)
@@ -99,11 +106,7 @@ class LLMClient:
         price = self._config.prices_usd_per_mtok.get(model)
         if price is None:
             raise BenchError(f"no price for model {model!r} in prices_usd_per_mtok")
-        cap = self._config.run.max_cost_usd
-        with self._lock:
-            if cap is not None and self._spent_usd >= cap:
-                raise BudgetExhausted(f"spending cap reached: ${self._spent_usd:.4f} of ${cap:.4f}")
-
+        self.check_budget()
         request = ProviderRequest(
             role=role,
             model=model,
@@ -116,7 +119,7 @@ class LLMClient:
             reply = self._provider.complete(request)
         except Exception as e:
             latency_ms = round((time.monotonic() - start) * 1000)
-            error = f"{type(e).__name__}: {e}"[:200]  # short: a provider error must not copy prompt text here
+            error = exception_text(e, limit=200)  # short: a provider error must not copy prompt text here
             with self._lock:
                 self._log({"role": role, "requested_model": model, "latency_ms": latency_ms, "error": error})
             raise
@@ -147,6 +150,7 @@ class FakeProvider:
     """Scripted replies per role, for offline tests. Records every request it gets.
 
     `delay_s` makes each call take that long, so tests can have several calls in flight at once.
+    Thread-safe; `max_in_flight` records the most calls it ever had running together.
     """
 
     def __init__(
@@ -155,15 +159,26 @@ class FakeProvider:
         self._queues = {role: list(texts) for role, texts in replies.items()}
         self._delay_s = delay_s
         self._models = list(models)
+        self._lock = threading.Lock()
+        self._in_flight = 0
+        self.max_in_flight = 0
         self.requests: list[ProviderRequest] = []
 
     def complete(self, request: ProviderRequest) -> ProviderReply:
-        self.requests.append(request)
-        time.sleep(self._delay_s)
-        queue = self._queues.get(request.role)
-        if not queue:
-            raise RuntimeError(f"FakeProvider: no scripted reply left for role {request.role!r}")
-        text = queue.pop(0)
+        with self._lock:
+            self.requests.append(request)
+            self._in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self._in_flight)
+        try:
+            time.sleep(self._delay_s)
+            with self._lock:
+                queue = self._queues.get(request.role)
+                if not queue:
+                    raise RuntimeError(f"FakeProvider: no scripted reply left for role {request.role!r}")
+                text = queue.pop(0)
+        finally:
+            with self._lock:
+                self._in_flight -= 1
         return ProviderReply(
             text=text,
             tokens_in=sum(len(m.content.split()) for m in request.messages),

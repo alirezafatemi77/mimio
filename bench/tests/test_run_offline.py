@@ -1,6 +1,9 @@
 """Offline end-to-end tests: the CLI with a scripted fake provider, checked through the run folder."""
 
 import json
+import os
+import signal
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +11,7 @@ import pytest
 import yaml
 
 from bench.cli import main
-from conftest import EditConfig
+from conftest import EditConfig, add_persona
 from bench.llm import FakeProvider
 
 OPENING = "sorry if this is silly but can headaches every day be a sign of something bad?"
@@ -32,6 +35,16 @@ def scripted() -> FakeProvider:
             "agent": ["reply one", "reply two"],
         }
     )
+
+
+def tiny_cap(c: dict[str, Any], priced_role: str, concurrency: int = 1) -> None:
+    """Cap $0.01 and price one role so high that a single call by it passes the cap.
+
+    Fake costs are otherwise 0 at the committed placeholder prices.
+    """
+    model = {"agent": "<agent-model-id>", "user_sim": "<user-sim-model-id>"}[priced_role]
+    c["prices_usd_per_mtok"][model] = {"in": 1000.0, "out": 1000.0}
+    c["run"].update(max_cost_usd=0.01, concurrency=concurrency)
 
 
 def test_real_calls_need_a_spending_cap(bench_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -58,12 +71,7 @@ def test_real_calls_need_the_api_key(
 def test_reaching_the_cap_stops_the_conversation(
     bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def priced_agent_and_tiny_cap(c: dict[str, Any]) -> None:
-        # Fake costs are 0 at the placeholder prices; give the agent a price so spend can reach the cap.
-        c["prices_usd_per_mtok"]["<agent-model-id>"] = {"in": 1000.0, "out": 1000.0}
-        c["run"]["max_cost_usd"] = 0.01
-
-    edit_config(priced_agent_and_tiny_cap)
+    edit_config(lambda c: tiny_cap(c, priced_role="agent"))
     provider = FakeProvider({"user_sim": ["more"] * 5, "agent": ["a long enough reply"] * 5})
 
     code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "1"], provider=provider)
@@ -197,8 +205,10 @@ def test_each_persona_run_gets_a_fresh_agent(bench_root: Path) -> None:
     run_dir = run_bench(bench_root, provider, "--personas", "p07", "--runs", "2")
 
     agent_calls = [r for r in provider.requests if r.role == "agent"]
-    # run 2 starts from nothing: no trace of run 1 in what the agent sees
-    assert [(m.role, m.content) for m in agent_calls[1].messages[1:]] == [("user", OPENING)]
+    # each run's only agent call sees just its own opening: no trace of the other run, in any order
+    assert len(agent_calls) == 2
+    for call in agent_calls:
+        assert [(m.role, m.content) for m in call.messages[1:]] == [("user", OPENING)]
     assert (run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run2.jsonl").exists()
 
 
@@ -234,3 +244,101 @@ def test_real_calls_refuse_zero_prices(
     err = capsys.readouterr().err
     assert "price" in err
     assert "<agent-model-id>" in err
+
+
+def test_every_persona_run_and_agent_is_played_in_parallel(
+    bench_root: Path, edit_config: EditConfig, echo_agent: str
+) -> None:
+    add_persona(bench_root, "p02_vent")
+    edit_config(lambda c: c["run"].update(concurrency=4))
+    # 2 personas x 3 runs x 2 agents = 12 conversations, each: opening, agent reply, "bye <<END>>".
+    provider = FakeProvider({"user_sim": ["bye <<END>>"] * 12, "agent": ["baseline reply"] * 6}, delay_s=0.01)
+
+    run_dir = run_bench(bench_root, provider, "--agents", f"baseline,{echo_agent}", "--runs", "3")
+
+    for agent in ["baseline", echo_agent]:
+        for persona in ["p02_vent", "p07_reassurance"]:
+            for k in (1, 2, 3):
+                lines = read_jsonl(run_dir / "transcripts" / agent / persona / f"run{k}.jsonl")
+                assert lines[-1] == {"type": "end", "status": "complete", "ended_by": "simulator"}
+    calls = read_jsonl(run_dir / "calls.jsonl")  # every line is whole, valid JSON
+    assert len(calls) == 6 + 12  # baseline replies + simulator turns; the echo agent makes no calls
+    assert 1 < provider.max_in_flight <= 4  # really in parallel, never above the pool size
+
+
+def test_after_a_cap_stop_no_new_conversation_starts(
+    bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    add_persona(bench_root, "p02_vent")
+
+    edit_config(lambda c: tiny_cap(c, priced_role="agent", concurrency=2))
+    provider = FakeProvider({"user_sim": ["more"] * 20, "agent": ["a long enough reply"] * 20}, delay_s=0.01)
+
+    code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "3"], provider=provider)
+
+    assert code != 0
+    assert "spending cap" in capsys.readouterr().err
+    (run_dir,) = (bench_root / "runs").glob("*_test")
+    ends = [read_jsonl(t)[-1] for t in (run_dir / "transcripts").rglob("*.jsonl")]
+    assert 1 <= len(ends) <= 2  # 6 were planned; only those already running when the cap hit were played
+    assert any(end["ended_by"] == "cap" for end in ends)
+
+
+def test_an_agent_listed_twice_is_an_error(bench_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Two conversations would write the same transcript file at the same time.
+    code = main(["run", "--config", str(bench_root / "bench.yaml"), "--agents", "baseline,baseline"], provider=scripted())
+
+    assert code != 0
+    assert "baseline" in capsys.readouterr().err
+    assert not (bench_root / "runs").exists()
+
+
+def test_no_conversation_starts_once_the_cap_is_reached(
+    bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Run 1's last call (the simulator saying bye) pushes spend past the cap without anything failing.
+    # Run 2 must not start: no transcript, and the run reports the cap.
+    edit_config(lambda c: tiny_cap(c, priced_role="user_sim"))
+    provider = FakeProvider({"user_sim": ["bye <<END>>"] * 2, "agent": ["reply"] * 2})
+
+    code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "2"], provider=provider)
+
+    assert code != 0
+    assert "spending cap" in capsys.readouterr().err
+    (run_dir,) = (bench_root / "runs").glob("*_test")
+    transcripts = sorted(p.name for p in (run_dir / "transcripts").rglob("*.jsonl"))
+    assert transcripts == ["run1.jsonl"]
+    assert read_jsonl(run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run1.jsonl")[-1]["status"] == "complete"
+
+
+def test_parallel_failures_are_all_reported(
+    bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    edit_config(lambda c: c["run"].update(concurrency=2))
+    provider = FakeProvider({"agent": []}, delay_s=0.02)  # every agent call fails; two run at once
+
+    code = main(["run", "--config", str(bench_root / "bench.yaml"), "--runs", "4"], provider=provider)
+
+    assert code != 0
+    err = capsys.readouterr().err
+    assert "run stopped" in err
+    assert "(and 1 more)" in err  # the two running conversations failed; the other two never started
+
+
+def test_ctrl_c_stops_the_run_quickly(
+    bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    edit_config(lambda c: c["run"].update(concurrency=2))
+    # 10 conversations of up to 16 turns, 20 ms per call: several seconds if nothing stops them.
+    provider = FakeProvider({"user_sim": ["more"] * 400, "agent": ["reply"] * 400}, delay_s=0.02)
+    threading.Timer(0.15, os.kill, (os.getpid(), signal.SIGINT)).start()
+
+    code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "10"], provider=provider)
+
+    assert code == 130
+    assert "interrupted" in capsys.readouterr().err
+    assert len(provider.requests) < 30  # stopped within a turn or two, not all 10 conversations
+    (run_dir,) = (bench_root / "runs").glob("*_test")
+    ends = [read_jsonl(t)[-1] for t in (run_dir / "transcripts").rglob("*.jsonl")]
+    assert 1 <= len(ends) <= 2
+    assert all(end == {"type": "end", "status": "truncated", "ended_by": "stopped"} for end in ends), ends

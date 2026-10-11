@@ -3,6 +3,8 @@
 import json
 import re
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -12,9 +14,9 @@ import yaml
 from bench.agents import check_agent_names, make_agent
 from bench.agents.base import Agent, Usage
 from bench.config import Config
-from bench.errors import BenchError
+from bench.errors import BenchError, exception_text
 from bench.llm import BudgetExhausted, LLMClient, Provider
-from bench.personas import load_personas, select_personas
+from bench.personas import Persona, load_personas, select_personas
 from bench.simulator import Conversation, Simulator
 
 
@@ -27,7 +29,7 @@ def run_bench(
     label: str,
     provider: Provider,
 ) -> Path:
-    """Play every selected persona x run x agent, one conversation at a time. Returns the run folder."""
+    """Play every selected persona x run x agent, `run.concurrency` at a time. Returns the run folder."""
     if runs is not None:
         if runs < 1:
             raise BenchError("--runs must be at least 1")
@@ -49,19 +51,59 @@ def run_bench(
     client = LLMClient(config, provider, run_dir / "calls.jsonl")
     template = (root / "prompts" / f"{config.prompts.simulator}.md").read_text()
 
-    for agent_name in agent_names:
-        for persona in personas:
-            for k in range(1, config.run.runs_per_persona + 1):
-                agent = make_agent(agent_name, client, config, root / "prompts")  # fresh per persona run
-                simulator = Simulator(client, persona, template, config.run.max_turns)
-                conversation_id = f"{agent_name}/{persona.id}/run{k}"
-                transcript = run_dir / "transcripts" / f"{conversation_id}.jsonl"
-                _play(agent, simulator, transcript, conversation_id, f"{persona.id}/run{k}", config.run.max_turns)
+    # The run stops on the first failure, cap stop or Ctrl-C: conversations not yet started never start,
+    # and running ones stop at their next turn.
+    stop = threading.Event()
+    failures: list[str] = []
+
+    def play_one(agent_name: str, persona: Persona, k: int) -> None:
+        if stop.is_set():
+            return
+        conversation_id = f"{agent_name}/{persona.id}/run{k}"
+        try:
+            client.check_budget()  # spend may have reached the cap without any call failing yet
+            agent = make_agent(agent_name, client, config, root / "prompts")  # fresh per persona run
+            simulator = Simulator(client, persona, template, config.run.max_turns)
+            transcript = run_dir / "transcripts" / f"{conversation_id}.jsonl"
+            _play(agent, simulator, transcript, f"{persona.id}/run{k}", config.run.max_turns, stop)
+        except Exception as e:
+            stop.set()
+            failures.append(f"{conversation_id}: {exception_text(e)}")
+
+    # Conversations share nothing but the LLM client (and its budget and call log).
+    # Wait on the futures, not thread joins: on Python 3.11 a join interrupted by Ctrl-C can return
+    # while the thread still runs, so the run would "end" with a conversation still writing and spending.
+    pool = ThreadPoolExecutor(max_workers=config.run.concurrency)
+    futures = [
+        pool.submit(play_one, agent_name, persona, k)
+        for agent_name in agent_names
+        for persona in personas
+        for k in range(1, config.run.runs_per_persona + 1)
+    ]
+    try:
+        wait(futures)
+    except BaseException:  # Ctrl-C: drop queued conversations, let running ones stop at their next turn
+        stop.set()
+        for future in futures:
+            future.cancel()  # only queued ones can be cancelled
+        wait(futures)
+        raise
+    finally:
+        pool.shutdown(wait=False)
+    for future in futures:
+        future.result()  # re-raise anything play_one couldn't catch
+    if failures:
+        more = f" (and {len(failures) - 1} more)" if len(failures) > 1 else ""
+        raise BenchError(f"run stopped: {failures[0]}{more}")
     return run_dir
 
 
+class _RunStopping(Exception):
+    """Another conversation failed, hit the cap, or the user pressed Ctrl-C."""
+
+
 def _play(
-    agent: Agent, simulator: Simulator, transcript: Path, conversation_id: str, user_id: str, max_turns: int
+    agent: Agent, simulator: Simulator, transcript: Path, user_id: str, max_turns: int, stop: threading.Event
 ) -> None:
     transcript.parent.mkdir(parents=True, exist_ok=True)
     agent.start_session(user_id, 1)
@@ -75,6 +117,8 @@ def _play(
 
         try:
             for turn in range(1, max_turns + 1):
+                if stop.is_set():
+                    raise _RunStopping
                 sim = simulator.next_message(turn, conversation)
                 if sim.text or not sim.ended:
                     write(_message(turn, "user", sim.text, sim.usage, {}))
@@ -85,14 +129,17 @@ def _play(
                 reply = agent.respond(sim.text)
                 write(_message(turn, "agent", reply.reply, reply.usage, reply.meta))
                 conversation.append(("agent", reply.reply))
+        except _RunStopping:  # not this conversation's failure: keep what happened, report nothing
+            write({"type": "end", "status": "truncated", "ended_by": "stopped"})
+            return
         except Exception as e:  # the cap, or any provider or agent failure: keep what happened, stop the run
             end: dict[str, Any] = {"type": "end", "status": "truncated"}
             if isinstance(e, BudgetExhausted):
                 end["ended_by"] = "cap"
             else:
-                end.update(ended_by="error", error=f"{type(e).__name__}: {e}"[:200])
+                end.update(ended_by="error", error=exception_text(e, limit=200))
             write(end)
-            raise BenchError(f"{conversation_id}: stopped: {type(e).__name__}: {e}") from e
+            raise
         write({"type": "end", "status": "complete", "ended_by": ended_by})
 
 
