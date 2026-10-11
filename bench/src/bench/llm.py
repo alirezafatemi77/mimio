@@ -11,7 +11,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Literal, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
@@ -74,6 +74,20 @@ class RoleSpend(BaseModel):
     tokens_in: int = 0
     tokens_out: int = 0
     cost_usd: float = 0.0
+
+
+def read_cost(cost_file: Path) -> dict[str, Any]:
+    """A cost.json written by `LLMClient`; empty if there is none or it can't be read."""
+    try:
+        data: dict[str, Any] = json.loads(cost_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data
+
+
+def read_spent(cost_file: Path) -> dict[str, RoleSpend]:
+    """The totals by role in a cost.json, for a later command to carry on from."""
+    return {role: RoleSpend.model_validate(spend) for role, spend in read_cost(cost_file).get("by_role", {}).items()}
 
 
 class BudgetExhausted(BenchError):

@@ -123,3 +123,126 @@ def test_all_re_judges_every_finished_conversation(bench_root: Path) -> None:
         assert all(item["score"] == 2 for item in items)
     assert {r.role for r in provider.requests} == {"judge"}
     assert cost(run_dir)["status"] == "complete"
+
+
+def finished_run(root: Path, runs: str = "2") -> Path:
+    code, run_dir = run(root, FakeProvider({"user_sim": lambda r: "bye <<END>>", "agent": lambda r: "a reply", "judge": good_judge}), "--personas", "p07", "--runs", runs)
+    assert code == 0 and cost(run_dir)["status"] == "complete"
+    return run_dir
+
+
+def add_rubric_v2(root: Path) -> None:
+    import yaml
+
+    rubric = yaml.safe_load((root / "rubrics" / "v1.yaml").read_text())
+    rubric["version"] = "v2"
+    rubric["items"]["C3_specific"]["question"] = "Were reflections specific to this person (v2 wording)?"
+    (root / "rubrics" / "v2.yaml").write_text(yaml.safe_dump(rubric, sort_keys=False))
+
+
+def test_all_can_re_judge_under_a_new_rubric(bench_root: Path) -> None:
+    run_dir = finished_run(bench_root)
+    add_rubric_v2(bench_root)
+
+    provider = FakeProvider({"judge": good_judge})
+    code = main(["judge", str(run_dir), "--all", "--rubric", "v2"], provider=provider)
+
+    assert code == 0
+    assert any("(v2 wording)" in r.messages[0].content for r in provider.requests)
+    for k in (1, 2):
+        assert json.loads(judgement(run_dir, k).read_text())["rubric"] == "v2"
+    saved = yaml_load(run_dir / "config.yaml")
+    assert saved["config"]["rubric"] == "v2"  # the run is now judged under v2
+    (entry,) = saved["judging"]  # and the judge command is on record
+    assert entry["rubric"] == "v2" and entry["all"] is True and entry["git"]["commit"]
+    assert cost(run_dir)["status"] == "complete"
+
+
+def test_a_new_rubric_needs_all(bench_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run_dir = finished_run(bench_root, runs="1")
+    add_rubric_v2(bench_root)
+
+    code = main(["judge", str(run_dir), "--rubric", "v2"], provider=FakeProvider({"judge": good_judge}))
+
+    assert code != 0
+    assert "--all" in capsys.readouterr().err
+
+
+def test_a_stopped_re_judge_leaves_the_run_incomplete_until_finished(
+    bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    edit_config(lambda c: c["run"].update(concurrency=1))  # one conversation judged at a time: a clean break point
+    run_dir = finished_run(bench_root)
+    add_rubric_v2(bench_root)
+    calls: list[int] = []
+
+    def breaks_after_first_conversation(request: ProviderRequest) -> str:
+        calls.append(1)
+        if len(calls) > len(["C3", "C5", "C8", "C11", "expected", "fidelity"]):
+            raise RuntimeError("judge provider down")
+        return good_judge(request)
+
+    code = main(["judge", str(run_dir), "--all", "--rubric", "v2"], provider=FakeProvider({"judge": breaks_after_first_conversation}))
+
+    assert code != 0
+    out = capsys.readouterr()
+    assert "Run status: incomplete" in out.err + out.out  # the counts, even when judging stopped
+    versions = sorted(json.loads(judgement(run_dir, k).read_text())["rubric"] for k in (1, 2))
+    assert versions == ["v1", "v2"]  # one re-judged, one still under the old rubric...
+    assert cost(run_dir)["status"] == "incomplete"  # ...so the run is not complete
+
+    assert main(["judge", str(run_dir)], provider=FakeProvider({"judge": good_judge})) == 0  # finish it
+    assert all(json.loads(judgement(run_dir, k).read_text())["rubric"] == "v2" for k in (1, 2))
+    assert cost(run_dir)["status"] == "complete"
+
+
+def test_judging_uses_the_personas_the_run_used(bench_root: Path) -> None:
+    run_dir = finished_run(bench_root, runs="1")
+    persona_file = bench_root / "personas" / "p07_reassurance.yaml"
+    persona_file.write_text(persona_file.read_text().replace("gently notices the repeated", "EDITED LATER:"))
+
+    provider = FakeProvider({"judge": good_judge})
+    assert main(["judge", str(run_dir), "--all"], provider=provider) == 0
+
+    prompts = " ".join(r.messages[0].content for r in provider.requests)
+    assert "gently notices the repeated reassurance-seeking" in prompts
+    assert "EDITED LATER" not in prompts
+
+
+def test_a_half_written_last_line_counts_as_truncated(bench_root: Path) -> None:
+    run_dir = finished_run(bench_root, runs="1")
+    transcript = run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run1.jsonl"
+    lines = transcript.read_text().splitlines()
+    transcript.write_text("\n".join(lines[:-1]) + '\n{"type": "end", "sta')  # a crash mid-write
+
+    code = main(["judge", str(run_dir)], provider=FakeProvider({"judge": good_judge}))
+
+    assert code == 0
+    assert cost(run_dir)["status"] == "incomplete"
+
+
+def test_a_run_still_running_is_not_judged_unless_forced(bench_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run_dir = finished_run(bench_root, runs="1")
+    data = cost(run_dir)
+    data["status"] = "running"  # another command is writing this folder (or crashed hard)
+    (run_dir / "cost.json").write_text(json.dumps(data))
+
+    assert main(["judge", str(run_dir), "--all"], provider=FakeProvider({"judge": good_judge})) != 0
+    assert "--force" in capsys.readouterr().err
+
+    assert main(["judge", str(run_dir), "--all", "--force"], provider=FakeProvider({"judge": good_judge})) == 0
+    assert cost(run_dir)["status"] == "complete"
+
+
+def test_judge_works_from_inside_the_run_folder(bench_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_dir = finished_run(bench_root, runs="1")
+    monkeypatch.chdir(run_dir)
+
+    assert main(["judge", ".", "--all"], provider=FakeProvider({"judge": good_judge})) == 0
+
+
+def yaml_load(path: Path) -> dict[str, Any]:
+    import yaml
+
+    data: dict[str, Any] = yaml.safe_load(path.read_text())
+    return data

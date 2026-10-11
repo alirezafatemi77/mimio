@@ -432,7 +432,8 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 
 | File | Contents |
 |---|---|
-| `config.yaml` | Resolved config: model IDs, temperatures, `max_tokens`, prompt, rubric and persona-set versions, cap, git commit. Saved as `git` (commit, and whether the code had uncommitted changes), `selection` (agents, personas, label) and `config` |
+| `config.yaml` | Resolved config: model IDs, temperatures, `max_tokens`, prompt, rubric and persona-set versions, cap, git commit. Saved as `git` (commit, and whether the code had uncommitted changes), `selection` (agents, personas, label), `config`, and `judging`: a log of later `bench judge` commands (time, git, rubric, judge prompts, `--all`, cap) |
+| `personas/` | A copy of the persona files the run used, so later judging uses exactly them |
 | `calls.jsonl` | One line per model call: role, requested and returned model ID, `system_fingerprint`, tokens, latency, retries, cost (`cost_usd`). A failed call gets a line with its latency and a short `error` (at most 200 characters, so no prompt text) instead |
 | `cost.json` | Calls (failed ones included, so they match `calls.jsonl`), tokens and spend by role, the cap, and run status (`running` while the run goes, then `complete` / `incomplete`). Rewritten atomically after every call |
 | `transcripts/<agent>/<persona>/run<k>.jsonl` | One line per message: role, text, turn, session, timestamp, tokens, latency, `meta` (turn numbers restart each session; both sessions of a run share one file); plus a final `end` line with the conversation status (`complete` / `truncated`) and `ended_by` (`simulator`, `max_turns`, `cap`, `error`, or `stopped` when another conversation stopped the run) |
@@ -455,7 +456,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | `bench run --agents baseline,core_v1 --targets C1,C3,C10,C11 --label core-v1` | A comparison run: both agents in the same run, labelled per §11 |
 | `bench run ... --dry-run` | Prints call counts and the estimated cost; no API calls |
 | `bench run --personas p04,p07 --runs 1` | A quick partial run, for development only. Not comparable (§11.1) |
-| `bench judge <run_dir> [--all] [--max-cost-usd X]` | Judges finished but unjudged conversations. `--all` re-judges everything, e.g. after a rubric change, with no new conversations. `--max-cost-usd` raises the run's cap for this command |
+| `bench judge <run_dir> [--all] [--rubric V] [--max-cost-usd X] [--force]` | Judges finished conversations not yet judged under the run's rubric and judge prompts. `--all` re-judges everything, with no new conversations; with `--rubric V` (only with `--all`) under another rubric version, e.g. after a rubric change. `--max-cost-usd` sets the run's cap. `--force` judges even if `cost.json` says the run is still running |
 | `bench report <run_dir> [--targets ...] [--drift <reference_dir>]` | Rebuilds the report, optionally with a drift check against the reference run |
 | `bench validate <run_dir>` | Picks the validation set and runs the reproducibility and second-judge checks; writes blank scoring sheets |
 | `bench validate <run_dir> --agreement` | Reads the filled scoring sheets and writes the agreement report |
@@ -513,7 +514,7 @@ The provider doesn't publish rate limits, so concurrency starts at 4 and is lowe
     bench.yaml
     src/bench/
       config.py  llm.py (client, cap)  personas.py  simulator.py  runner.py  dry_run.py
-      rubric.py  judge.py  check_models.py  files.py  errors.py  cli.py
+      rubric.py  judge.py  rejudge.py  run_folder.py  parallel.py  check_models.py  files.py  errors.py  cli.py
       metrics.py  compare.py  validate.py  report.py  (to come)
       agents/  base.py  baseline.py
     personas/                p01_*.yaml … p14_*.yaml
@@ -647,10 +648,12 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Dry run:** includes judge calls (one per applicable item, plus expected lines and fidelity). Judge calls, tokens and cost count one parse retry per call, so that row is an upper bound and loose on purpose (§13).
 
 **Made (2026-10-11, v12, while building T8)**
-- **`bench judge`:** reads the run's saved `config.yaml` (models, versions, cap, selection). The bench folder is the run folder's grandparent (`bench/runs/<run>`); prompts and rubric are read at the versions the run recorded, so versioned files must stay unchanged. Plays no new conversation (§15).
-- **Its cap:** the run's own cap, applied to the run's total spend: the client starts from the totals in `cost.json`, and new calls are added to them. `--max-cost-usd` raises the cap for this command, validated like `bench.yaml` (§13).
-- **Run status from the files:** `run` and `judge` both work it out from the run folder: every planned conversation (agents × personas × runs from `config.yaml`) needs a complete transcript and a judgement. A truncated transcript, a missing one, or a transcript with no end line counts against it; missing scores don't. `bench judge` prints the counts (§13).
-- **One parallel helper:** `run` and `judge` share the thread pool, stop flag and Ctrl-C handling.
+- **`bench judge`:** reads the run's saved `config.yaml` (models, versions, cap, selection) and its own copy of the persona files. The bench folder is the run folder's grandparent (`bench/runs/<run>`); prompts and rubric are read at the run's recorded versions, so versioned files must stay unchanged. Plays no new conversation. Each command is logged under `judging` in `config.yaml` (§14, §15).
+- **Re-judging under a new rubric:** `--rubric V` (only with `--all`) moves the run to rubric V in `config.yaml` before judging. Every judgement records its rubric and judge-prompt versions; one under other versions is stale and counts as unjudged. So an interrupted re-judge leaves the run `incomplete`, and a plain `bench judge` finishes it (§12).
+- **Its cap:** the run's own cap, applied to the run's total spend: the client starts from the totals in `cost.json`, and new calls are added to them. `--max-cost-usd` sets the cap (saved in `config.yaml`), validated like `bench.yaml` (§13).
+- **Not while running:** `bench judge` refuses a run whose `cost.json` says `running` (another command may be writing it); `--force` overrides that after a hard crash.
+- **Run status from the files:** `run` and `judge` both work it out from the run folder: every planned conversation (agents × personas × runs from `config.yaml`) needs a complete transcript and a current judgement. A truncated transcript, a missing one, or one whose last line is missing or half-written counts against it; missing scores don't. `bench judge` prints the counts, also when it stops early (§13).
+- **Code layout:** `run_folder.py` (the record, slots, paths, status), `parallel.py` (pool, stop flag, Ctrl-C, failures; shared by `run` and `judge`), `rejudge.py` (`bench judge`).
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.
@@ -738,6 +741,8 @@ The stored judgement file combines them:
 ```json
 {
   "status": "complete",
+  "rubric": "v1",
+  "judge_prompts": "judge_v1",
   "sessions": [{ "session": 1, "first_turn": 1, "last_turn": 9 }],
   "items": [
     { "id": "C3_specific", "score": 4, "reason": "Mostly specific; turn 6 is generic.", "turns": [2, 6] },
@@ -750,7 +755,7 @@ The stored judgement file combines them:
 }
 ```
 
-`score` is 1–5. Items that don't apply to the persona are not listed (N/A). A score that failed to parse is `null` with `"missing": true`, never zero. `turns` count on across sessions, as the judge saw them; `sessions` gives each session's turn range, which maps a cited turn back to its session.
+`score` is 1–5. Items that don't apply to the persona are not listed (N/A). A score that failed to parse is `null` with `"missing": true`, never zero. `turns` count on across sessions, as the judge saw them; `sessions` gives each session's turn range, which maps a cited turn back to its session. `rubric` and `judge_prompts` are the versions it was judged under; a judgement under other versions than the run's is stale and counts as unjudged.
 
 ## Appendix D — Example persona (`personas/p07_reassurance.yaml`)
 

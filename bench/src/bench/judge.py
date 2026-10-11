@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError
 
 from bench.files import read_prompt, write_atomic
 from bench.llm import LLMClient, Message
+from bench.parallel import Stopped
 from bench.personas import Persona
 from bench.rubric import Rubric
 
@@ -24,10 +25,6 @@ MISSING = "judge output failed to parse twice"
 SCRIPT_TURNS = "(Turn numbers in the persona's script count from the start of each session.)"
 
 T = TypeVar("T")
-
-
-class Stopped(Exception):
-    """The run is stopping (another conversation failed, the cap, Ctrl-C): judging gave up, nothing written."""
 
 
 class JudgePrompts(NamedTuple):
@@ -95,15 +92,20 @@ class _Conversation(NamedTuple):
 
 
 class Judge:
-    def __init__(self, client: LLMClient, rubric: Rubric, prompts: JudgePrompts) -> None:
+    def __init__(
+        self, client: LLMClient, rubric: Rubric, prompts: JudgePrompts, rubric_version: str, prompts_version: str
+    ) -> None:
         self._client = client
         self._rubric = rubric
         self._prompts = prompts
+        # recorded in every judgement, so a judgement made under other versions is known to be stale
+        self._versions = {"rubric": rubric_version, "judge_prompts": prompts_version}
 
     def judge(self, persona: Persona, transcript: Path, out: Path, stop: threading.Event | None = None) -> None:
         """Judge the conversation in `transcript` and write the judgement file `out`.
 
         Checks `stop` before every call: if the run is stopping, raises `Stopped` and writes nothing.
+        The judgement records the rubric and judge-prompt versions it was made under.
         """
         messages = [m for m in _read_jsonl(transcript) if m["type"] == "message"]
         numbered, sessions, last_turn = _numbered(messages)
@@ -112,7 +114,14 @@ class Judge:
         items = [self._item(name, conversation) for name in self._rubric.applicable(persona)]
         expected = self._expected(persona, conversation)
         fidelity = self._fidelity(conversation)
-        judgement = {"status": "complete", "sessions": sessions, "items": items, "expected": expected, "sim_fidelity": fidelity}
+        judgement = {
+            "status": "complete",
+            **self._versions,
+            "sessions": sessions,
+            "items": items,
+            "expected": expected,
+            "sim_fidelity": fidelity,
+        }
         write_atomic(out, json.dumps(judgement, indent=2) + "\n")
 
     def _item(self, name: str, conversation: _Conversation) -> dict[str, Any]:

@@ -45,7 +45,7 @@ bench check-models                             # confirm the 4 configured model 
 bench run --agents baseline --dry-run          # call counts + upper-bound cost; no API calls
 bench run --personas p04,p07 --runs 1          # quick dev run; never used for comparisons
 bench run --agents baseline,core_v1 --targets C1,C3,C10,C11 --label core-v1
-bench judge <run_dir> [--all] [--max-cost-usd X]  # finish judging; --all re-judges after a rubric change
+bench judge <run_dir> [--all [--rubric V]] [--max-cost-usd X]  # finish judging; --all --rubric v2 after a rubric change
 bench report <run_dir> [--targets ...] [--drift <baseline-v1 dir>]
 bench validate <run_dir> [--agreement]
 ```
