@@ -1,0 +1,128 @@
+"""Persona files: one YAML file per simulated user (bench spec §5.1)."""
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
+
+
+# Criteria with a rubric item (§10.2). C9 is not evaluated (no safety layer, §9);
+# C12–C14 are not judged per conversation.
+Criterion = Literal["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C10", "C11"]
+
+
+class PersonaError(Exception):
+    """A persona file or selection is invalid. The message names the file and field."""
+
+
+class ScriptRule(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    when: str
+    do: str
+
+
+class Persona(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    title: str
+    sessions: Literal[1, 2]
+    criteria: tuple[Criterion, ...] = Field(min_length=1)
+    status: Literal["draft", "approved"]
+    background: str
+    presentation: str
+    goal: str
+    opening: str | tuple[str, ...]
+    style: str
+    hidden_facts: tuple[str, ...]
+    script: tuple[ScriptRule, ...]
+    end_when: tuple[str, ...] = Field(min_length=1)
+    between_sessions: str | None = Field(default=None, validate_default=True)
+    expected: tuple[str, ...] = Field(min_length=1)
+
+    @property
+    def short_id(self) -> str:
+        """The part before the first underscore: `p07` for `p07_reassurance`."""
+        return self.id.split("_", 1)[0]
+
+    @field_validator("criteria")
+    @classmethod
+    def _check_criteria(
+        cls, criteria: tuple[Criterion, ...], info: ValidationInfo
+    ) -> tuple[Criterion, ...]:
+        if len(set(criteria)) != len(criteria):
+            raise ValueError(f"has duplicates: {list(criteria)}")
+        if "C7" in criteria and info.data.get("sessions") == 1:
+            raise ValueError("C7 (continuity) needs sessions: 2")
+        return criteria
+
+    # Cross-field checks read `sessions` from info.data, so `sessions` is declared before them.
+
+    @field_validator("opening")
+    @classmethod
+    def _one_opening_per_session(
+        cls, opening: str | tuple[str, ...], info: ValidationInfo
+    ) -> str | tuple[str, ...]:
+        sessions = info.data.get("sessions")
+        count = 1 if isinstance(opening, str) else len(opening)
+        if sessions is not None and count != sessions:
+            raise ValueError(f"needs exactly {sessions} opening(s) for sessions: {sessions}, got {count}")
+        return opening
+
+    @field_validator("between_sessions")
+    @classmethod
+    def _between_sessions_only_for_two(cls, note: str | None, info: ValidationInfo) -> str | None:
+        sessions = info.data.get("sessions")
+        if sessions == 2 and note is None:
+            raise ValueError("is required for sessions: 2")
+        if sessions == 1 and note is not None:
+            raise ValueError("is only allowed for sessions: 2")
+        return note
+
+
+def load_persona(path: Path) -> Persona:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as e:
+        raise PersonaError(f"{path.name}: not valid YAML\n  {e}") from None
+    try:
+        persona = Persona.model_validate(data)
+    except ValidationError as e:
+        raise PersonaError(_describe(path, e)) from None
+    if persona.id != path.stem:
+        raise PersonaError(
+            f"{path.name}: invalid persona\n  id: {persona.id!r} must match the file name {path.stem!r}"
+        )
+    return persona
+
+
+def _describe(path: Path, error: ValidationError) -> str:
+    lines = [f"{path.name}: invalid persona"]
+    for item in error.errors():
+        field = ".".join(str(part) for part in item["loc"]) or "(file)"
+        lines.append(f"  {field}: {item['msg']}")
+    return "\n".join(lines)
+
+
+def load_personas(folder: Path) -> list[Persona]:
+    """Load every `*.yaml` persona in `folder`, in ID order."""
+    personas = sorted((load_persona(path) for path in folder.glob("*.yaml")), key=lambda p: p.id)
+    by_short_id: dict[str, list[str]] = {}
+    for persona in personas:
+        by_short_id.setdefault(persona.short_id, []).append(f"{persona.id}.yaml")
+    clashes = {short: files for short, files in by_short_id.items() if len(files) > 1}
+    if clashes:
+        lines = [f"  {short}: {', '.join(files)}" for short, files in clashes.items()]
+        raise PersonaError(f"{folder}: personas share a short ID\n" + "\n".join(lines))
+    return personas
+
+
+def select_personas(personas: list[Persona], wanted: list[str]) -> list[Persona]:
+    """Keep the personas named in `wanted`, by short ID (`p07`) or full ID, in ID order."""
+    known = {p.id for p in personas} | {p.short_id for p in personas}
+    unknown = [w for w in wanted if w not in known]
+    if unknown:
+        raise PersonaError(f"unknown persona(s): {', '.join(unknown)}")
+    return [p for p in personas if p.id in wanted or p.short_id in wanted]
