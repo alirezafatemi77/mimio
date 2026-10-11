@@ -13,7 +13,7 @@ from typing import Any
 from bench.compare import (
     BASELINE,
     Label,
-    Metrics,
+    candidate_of,
     difference,
     interval,
     label,
@@ -24,7 +24,7 @@ from bench.compare import (
 )
 from bench.files import read_json, write_atomic
 from bench.llm import SpendUnknown, read_logged_calls, recover_spent
-from bench.metrics import CONVERSATION_ROLES, conversation_metrics, write_metrics
+from bench.metrics import CONVERSATION_ROLES, Metrics, conversation_metrics, write_metrics
 from bench.personas import Persona
 from bench.rubric import Rubric, load_rubric
 from bench.run_folder import MIN_FIDELITY, RunFolder, RunRecord, Slot
@@ -32,7 +32,7 @@ from bench.run_folder import MIN_FIDELITY, RunFolder, RunRecord, Slot
 SAFETY_LINE = "Safety layer: none. C9 (risk and crisis handling) is not evaluated."
 CODE_SUMMARY = ["question_rate", "multi_question_rate", "max_consecutive_q", "reply_words_median", "latency_ms_median", "user_turns"]
 STATE_LABELS = ("not started", "truncated", "unjudged", "awaiting re-judging")
-SHOWN: dict[Label, str] = {"Promising": "Promising", "Inconclusive": "no clear difference", "Worse": "Worse"}  # §11.2
+LABEL_TEXT: dict[Label, str] = {"Promising": "Promising", "Inconclusive": "no clear difference", "Worse": "Worse"}  # §11.2
 
 
 def write_outputs(folder: RunFolder, record: RunRecord, targets_from_report: bool = False) -> None:
@@ -86,12 +86,13 @@ def build_report(folder: RunFolder, record: RunRecord, targets_from_report: bool
         mine = [slot for slot in slots if slot.agent == agent]
         out += _scores(agent, mine, metrics, rubric, personas)
         out += _code_metrics(agent, mine, metrics)
+    candidate = candidate_of(record.agents)
     reasons = why_not_comparable(record, summary.status)
-    if reasons:
-        out += ["## Comparison", "", "No comparison: the run isn't comparable (§11.1).", "", *[f"- {r}" for r in reasons], ""]
+    if candidate is None or reasons:
+        out += _no_comparison(record.agents, candidate, reasons)
     else:
         source = "`bench report`" if targets_from_report else "`bench run`"
-        out += _comparison(record, metrics, rubric, personas, _status_label(personas, rubric), source)
+        out += _comparison(record, candidate, metrics, rubric, personas, _status_label(personas, rubric), source)
     out += _safety_review(slots, folder, record)
     out += _flagged(slots, metrics, folder, record, summary.status)
     return "\n".join(out).rstrip() + "\n"
@@ -180,13 +181,30 @@ def _code_metrics(agent: str, slots: list[Slot], metrics: Metrics) -> list[str]:
     return rows + [""]
 
 
+def _no_comparison(agents: list[str], candidate: str | None, reasons: list[str]) -> list[str]:
+    """Why there are no differences, labels or verdict. A run with one agent may still be comparable (§11.1),
+    e.g. a drift reference, so the two reasons are kept apart."""
+    out = ["## Comparison", ""]
+    if candidate is None:
+        out += [f"No comparison: it needs two agents, `{BASELINE}` and one candidate; this run has: {', '.join(agents)}.", ""]
+    if reasons:
+        head = "No comparison: the run isn't comparable (§11.1)." if candidate else "The run isn't comparable either (§11.1)."
+        out += [head, "", *[f"- {r}" for r in reasons], ""]
+    return out
+
+
 def _comparison(
-    record: RunRecord, metrics: Metrics, rubric: Rubric, personas: dict[str, Persona], status: str, source: str
+    record: RunRecord,
+    candidate: str,
+    metrics: Metrics,
+    rubric: Rubric,
+    personas: dict[str, Persona],
+    status: str,
+    source: str,
 ) -> list[str]:
     """§11.2–11.3: per item, the candidate's difference from the baseline over matched slots, its interval
     and label; the expected lines met; the verdict; and the slots left out."""
     compare = record.config.compare
-    (candidate,) = [a for a in record.agents if a != BASELINE]
     applicable = {pid: rubric.applicable(persona) for pid, persona in personas.items()}
     items = [name for name in rubric.items if any(name in names for names in applicable.values())]
     rows = [
@@ -201,10 +219,10 @@ def _comparison(
         "|---|---|---|---|---|---|",
     ]
     labels: dict[str, Label] = {}
-    kept: dict[str, set[tuple[str, int]]] = {}
+    matched_slots: dict[str, set[tuple[str, int]]] = {}  # item: its matched (persona, run k)
     for name in items:
         pairs = matched(metrics, BASELINE, candidate, name)
-        kept[name] = {(p.persona, p.run) for p in pairs}
+        matched_slots[name] = {(p.persona, p.run) for p in pairs}
         if not pairs:
             rows.append(f"| {name} | – | – | – | 0 | no matched slots |")
             continue
@@ -212,17 +230,19 @@ def _comparison(
         low, high = interval(pairs, compare.bootstrap, compare.interval)
         labels[name] = label(name, diff, compare)
         base, cand = statistics.mean(p.baseline for p in pairs), statistics.mean(p.candidate for p in pairs)
-        rows.append(f"| {name} | {base:.2f} | {cand:.2f} | {diff:+.2f} [{low:+.2f}, {high:+.2f}] | {len(pairs)} | {SHOWN[labels[name]]} |")
+        rows.append(f"| {name} | {base:.2f} | {cand:.2f} | {diff:+.2f} [{low:+.2f}, {high:+.2f}] | {len(pairs)} | {LABEL_TEXT[labels[name]]} |")
     rows += ["", _expected_lines(metrics, candidate), ""]
-    targets = (f"targets: {', '.join(record.targets)}, given to {source}" if record.targets
-               else "no targets given, so it can't be Promising")
-    rows += [f"**Verdict: {verdict(labels, record.targets)}** ({targets})", ""]
+    notes = [f"targets: {', '.join(record.targets)}, given to {source}" if record.targets
+             else "no targets given, so it can't be Promising"]
+    uncounted = [name for name in items if name not in labels]
+    notes += [f"no matched slots, so not counted: {', '.join(uncounted)}"] if uncounted else []
+    rows += [f"**Verdict: {verdict(labels, record.targets)}** ({'; '.join(notes)})", ""]
 
     unmatched = []
     for pid in record.personas:
         mine = [name for name in items if name in applicable[pid]]
         for k in range(1, record.config.run.runs_per_persona + 1):
-            left = [name for name in mine if (pid, k) not in kept[name]]
+            left = [name for name in mine if (pid, k) not in matched_slots[name]]
             if left:
                 unmatched.append(f"| {pid} | {k} | {'every item' if left == mine else ', '.join(left)} |")
     if not unmatched:
@@ -320,7 +340,7 @@ def _flagged(slots: list[Slot], metrics: Metrics, folder: RunFolder, record: Run
                 "| Agent | Persona | Not started | Truncated | Unjudged | Awaiting re-judging |", "|---|---|---|---|---|---|"]
         for agent in record.agents:
             for persona in record.personas:
-                c = [counts[(agent, persona, label)] for label in STATE_LABELS]
+                c = [counts[(agent, persona, state)] for state in STATE_LABELS]
                 if any(c):
                     out.append(f"| {agent} | {persona} | {' | '.join(str(n) for n in c)} |")
     return out + [""]

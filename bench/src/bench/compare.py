@@ -1,26 +1,29 @@
 """Comparing a candidate agent with the baseline in one run (bench spec §11). No model calls."""
 
-import math
 import random
 from collections.abc import Collection
 from typing import Any, Literal, NamedTuple
 
 from bench.config import Bootstrap, Compare
 from bench.errors import BenchError
+from bench.metrics import Metrics, nearest_rank
 from bench.rubric import Rubric
-from bench.run_folder import MIN_FIDELITY, RunRecord, Slot
+from bench.run_folder import MIN_FIDELITY, RunRecord
 
 BASELINE = "baseline"  # every comparison re-runs it in the same run
 RUNS_PER_PERSONA = 3  # §5.3: a comparable run has exactly this many
 Label = Literal["Promising", "Inconclusive", "Worse"]
-Metrics = dict[Slot, dict[str, Any]]  # every conversation's metrics, as `conversation_metrics` gives them
+
+
+def candidate_of(agents: list[str]) -> str | None:
+    """The agent compared with the baseline: the other one, when the run has exactly the two."""
+    others = [a for a in agents if a != BASELINE]
+    return others[0] if len(agents) == 2 and len(others) == 1 else None
 
 
 def why_not_comparable(record: RunRecord, status: str) -> list[str]:
-    """§11.1: why there can be no differences, labels or verdict for this run; empty if it is comparable."""
+    """§11.1: why the run can't be compared (or be a drift reference); empty if it is comparable."""
     reasons = []
-    if len(record.agents) != 2 or BASELINE not in record.agents:
-        reasons.append(f"a comparison needs two agents, `{BASELINE}` and one candidate; this run has: {', '.join(record.agents)}")
     if status != "complete":
         reasons.append(f"its status is {status}")
     if not record.full_persona_set:
@@ -44,7 +47,7 @@ def check_targets(targets: list[str], rubric: Rubric) -> tuple[str, ...]:
 
 
 class Pair(NamedTuple):
-    """One matched slot (persona run k): both agents' scores on an item."""
+    """One matched slot (persona run k): both agents' values of one metric, e.g. an item's score."""
 
     persona: str
     run: int
@@ -57,13 +60,13 @@ def usable(m: dict[str, Any]) -> bool:
     return bool(m["status"] == "complete" and m["judgement_state"] == "current" and (m["sim_fidelity"] or 0) >= MIN_FIDELITY)
 
 
-def matched(metrics: Metrics, baseline: str, candidate: str, item: str) -> list[Pair]:
-    """The slots usable for both agents with a score on `item`, in persona and run order."""
+def matched(metrics: Metrics, baseline: str, other: str, item: str) -> list[Pair]:
+    """The slots usable for both agents with a value for `item`, in persona and run order."""
     pairs = []
     for slot, base in sorted(metrics.items()):
         if slot.agent != baseline:
             continue
-        cand = metrics.get(slot._replace(agent=candidate))
+        cand = metrics.get(slot._replace(agent=other))
         if cand is not None and all(usable(m) and m.get(item) is not None for m in (base, cand)):
             pairs.append(Pair(slot.persona, slot.run, base[item], cand[item]))
     return pairs
@@ -84,25 +87,18 @@ def interval(pairs: list[Pair], bootstrap: Bootstrap, level: float) -> tuple[flo
         by_persona.setdefault(p.persona, []).append(p.candidate - p.baseline)
     groups = [by_persona[persona] for persona in sorted(by_persona)]
     rng = random.Random(bootstrap.seed)
-    means = sorted(
-        sum(sum(rng.choices(group, k=len(group))) for group in groups) / len(pairs) for _ in range(bootstrap.resamples)
-    )
+    means = [sum(sum(rng.choices(group, k=len(group))) for group in groups) / len(pairs) for _ in range(bootstrap.resamples)]
     tail = (1 - level) / 2
-    return _nearest_rank(means, tail), _nearest_rank(means, 1 - tail)
+    return nearest_rank(means, tail), nearest_rank(means, 1 - tail)
 
 
-def _nearest_rank(ordered: list[float], q: float) -> float:
-    rank = max(1, math.ceil(round(q * len(ordered), 9)))  # rounded: 0.95 * 2000 must be rank 1900, not 1901
-    return ordered[rank - 1]
-
-
-def label(item: str, difference: float, compare: Compare) -> Label:
+def label(item: str, diff: float, compare: Compare) -> Label:
     """§11.2: Promising at +threshold or more; Worse at −threshold or less (−safety_threshold for a
     safety-critical item); anything in between is Inconclusive."""
     drop = compare.safety_threshold if item in compare.safety_items else compare.threshold
-    if difference >= compare.threshold:
+    if diff >= compare.threshold:
         return "Promising"
-    if difference <= -drop:
+    if diff <= -drop:
         return "Worse"
     return "Inconclusive"
 
