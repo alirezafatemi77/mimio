@@ -10,7 +10,6 @@ import io
 import json
 import math
 import statistics
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -114,17 +113,6 @@ def write_metrics(folder: RunFolder, record: RunRecord, rubric_file: Path) -> No
         row = {"agent": slot.agent, "persona": slot.persona, "run": slot.run} | conversation_metrics(folder, record, slot)
         writer.writerow({k: "" if v is None else v for k, v in row.items()})
     write_atomic(folder.path / "metrics.csv", out.getvalue())
-
-
-def write_metrics_after(folder: RunFolder, record: RunRecord, rubric_file: Path, finished: bool) -> None:
-    """Write metrics.csv at the end of a command. If the command is already failing, a failure here only
-    warns, so it can't hide the real error (`bench report` rebuilds the file later)."""
-    try:
-        write_metrics(folder, record, rubric_file)
-    except Exception as e:
-        if finished:
-            raise
-        print(f"bench: warning: couldn't write metrics.csv: {type(e).__name__}: {e}", file=sys.stderr)
 
 
 def _transcript_usage(messages: list[dict[str, Any]], record: RunRecord) -> dict[Role, RoleSpend]:

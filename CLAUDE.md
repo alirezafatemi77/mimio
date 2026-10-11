@@ -36,7 +36,7 @@ python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 BENCH_LIVE_MAX_COST_USD=<cap> .venv/bin/pytest -m live  # opt-in live smoke test; real calls, costs money
 ```
 
-Commands (bench spec §15, §17). `pytest`, `bench check-models`, `bench run` and `bench judge` work now (real calls need `run.max_cost_usd` and the API key); the rest arrive with their tickets:
+Commands (bench spec §15, §17). `pytest`, `bench check-models`, `bench run`, `bench judge` and `bench report` work now (real calls need `run.max_cost_usd` and the API key); the rest arrive with their tickets:
 
 ```
 pytest                                         # unit tests + offline end-to-end (fake LLM client, no network)

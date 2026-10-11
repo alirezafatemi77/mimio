@@ -69,8 +69,11 @@ class RunSummary(NamedTuple):
     not_started: int
 
     def describe(self) -> str:
+        return f"Run status: {self.counts()}"
+
+    def counts(self) -> str:
         return (
-            f"Run status: {self.status}. {self.judged} of {self.planned} planned conversations judged; "
+            f"{self.status}. {self.judged} of {self.planned} planned conversations judged; "
             f"{self.unjudged} finished but unjudged, {self.stale} awaiting re-judging, "
             f"{self.truncated} truncated, {self.not_started} not started."
         )
@@ -142,6 +145,11 @@ class RunFolder:
             }
         )
         self._write_yaml(saved)
+
+    def git(self) -> dict[str, Any]:
+        """The git state recorded when the run was made."""
+        git: dict[str, Any] = self._read_yaml().get("git", {})
+        return git
 
     def cost_status(self) -> str | None:
         return read_cost(self.cost_file).get("status")

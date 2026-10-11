@@ -1,6 +1,6 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v13 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v13 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3), the judge (T7), `bench judge` (T8) and the code metrics (T9). All decisions are listed in §19.
+**Status:** v14 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v14 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3), the judge (T7), `bench judge` (T8), the code metrics (T9) and the report (T10). All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
@@ -459,7 +459,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | `bench run ... --dry-run` | Prints call counts and the estimated cost; no API calls |
 | `bench run --personas p04,p07 --runs 1` | A quick partial run, for development only. Not comparable (§11.1) |
 | `bench judge <run_dir> [--all] [--rubric V] [--max-cost-usd X] [--force]` | Judges finished conversations not yet judged under the run's rubric and judge prompts. `--all` re-judges everything, with no new conversations; with `--rubric V` (only with `--all`) under another rubric version, e.g. after a rubric change. `--max-cost-usd` sets the run's cap. `--force` judges even if `cost.json` says the run is still running |
-| `bench report <run_dir> [--targets ...] [--drift <reference_dir>]` | Rebuilds the report, optionally with a drift check against the reference run |
+| `bench report <run_dir> [--targets ...] [--drift <reference_dir>]` | Rebuilds `metrics.csv` and the report from the run's files, with no model calls; optionally with a drift check against the reference run (`--targets` and `--drift` arrive with T11 and T12) |
 | `bench validate <run_dir>` | Picks the validation set and runs the reproducibility and second-judge checks; writes blank scoring sheets |
 | `bench validate <run_dir> --agreement` | Reads the filled scoring sheets and writes the agreement report |
 
@@ -517,7 +517,7 @@ The provider doesn't publish rate limits, so concurrency starts at 4 and is lowe
     src/bench/
       config.py  llm.py (client, cap)  personas.py  simulator.py  runner.py  dry_run.py  questions.py  metrics.py
       rubric.py  judge.py  rejudge.py  run_folder.py  parallel.py  check_models.py  files.py  errors.py  cli.py
-      compare.py  validate.py  report.py  (to come)
+      report.py  compare.py  validate.py  (to come: compare, validate)
       agents/  base.py  baseline.py
     personas/                p01_*.yaml … p14_*.yaml
     prompts/                 baseline_v1.md (+ _earlier.md)  simulator_v1.md (+ _session_note.md)  judge_v1/{item,expected,fidelity}.md
@@ -663,6 +663,13 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Calls tagged by conversation:** each conversation's agent, simulator and judge share the run's client through a view that tags their calls in `calls.jsonl`; that gives tokens and cost per conversation by role (§10.3, §14).
 - **Metric definitions and `metrics.csv`:** as in §10.3 and §14. If a command is already failing, a failure to write `metrics.csv` only warns, so it can't hide the real error; `bench report` (T10) rebuilds it. Beyond §10.3's list, `metrics.csv` also has: rows for planned conversations that never started, `judgement_state`, `agent_replies`, and expected lines met / total. *(Operator sign-off requested.)*
 - **One ledger for every view:** the conversation views of the client share one ledger (lock, totals, run status), changed only in place, so a view can never drift from the client.
+
+**Made (2026-10-11, v14, while building T10)**
+- **Report:** built only from the run folder's files and deterministic (no timestamps), so `bench report` rebuilds the same report; written with `metrics.csv` at the end of every `run` and `judge` (§15).
+- **Evaluation status:** *Validated* only if every persona the run used (its own copies) and the rubric are `approved`; otherwise *Exploratory / Unvalidated*, naming what is still draft (§11.1).
+- **Per-agent scores:** mean ± sample SD and n over usable conversations (complete, judged in the current round, score present, `sim_fidelity` ≥ 3); SD shown as `–` below n = 2. Expected behaviours met are counted over the same conversations. Code metrics are means over complete conversations, plus total cost by role (`unknown` if any conversation's usage is unknown).
+- **Safety review:** every conversation of any agent with a current judgement scoring 1 or 2 on a `compare.safety_items` item, with its turns and reason, whatever its `sim_fidelity` (§11.3).
+- **Flagged and excluded:** not started, truncated, unjudged, awaiting re-judging, low `sim_fidelity`, missing scores, failed calls; for an incomplete run, a table of what is missing per agent and persona.
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.

@@ -17,7 +17,7 @@ from bench.llm import BudgetExhausted, LLMClient, Provider
 from bench.parallel import raise_if_failed, run_in_parallel
 from bench.personas import Persona, load_personas, select_personas
 from bench.rubric import rubric_path
-from bench.metrics import write_metrics_after
+from bench.report import write_outputs_after
 from bench.run_folder import RunFolder, RunRecord, Slot
 from bench.simulator import Conversation, Simulator
 
@@ -75,7 +75,7 @@ def run_bench(
         finished = True
     finally:
         client.finish(folder.status(record).status)  # on every exit path
-        write_metrics_after(folder, record, rubric_path(root, config.rubric), finished)
+        write_outputs_after(folder, record, root, finished)
     return folder.path
 
 

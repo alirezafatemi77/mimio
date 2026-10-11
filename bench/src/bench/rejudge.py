@@ -10,7 +10,7 @@ import threading
 
 from bench.judge import judge_factory
 from bench.llm import LLMClient, Provider, recover_spent
-from bench.metrics import write_metrics_after
+from bench.report import write_outputs_after
 from bench.parallel import raise_if_failed, run_in_parallel
 from bench.rubric import rubric_path
 from bench.run_folder import RunFolder, RunRecord, RunSummary, Slot
@@ -44,6 +44,6 @@ def judge_run(folder: RunFolder, record: RunRecord, provider: Provider) -> RunSu
     finally:
         summary = folder.status(record)
         client.finish(summary.status)
-        write_metrics_after(folder, record, rubric_path(root, config.rubric), finished)
+        write_outputs_after(folder, record, root, finished)
     raise_if_failed(failures, f"judging stopped. {summary.describe()} Run `bench judge` (without --all) to resume. First failure")
     return summary

@@ -10,6 +10,7 @@ from bench.dry_run import dry_run_report
 from bench.errors import BenchError
 from bench.llm import Provider, real_provider
 from bench.rejudge import judge_run
+from bench.report import write_outputs
 from bench.run_folder import RunFolder, RunSummary
 from bench.runner import resolve_selection, run_bench
 
@@ -35,11 +36,19 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     judge.add_argument("--rubric", help="judge under another rubric version (needs --all)")
     judge.add_argument("--max-cost-usd", type=float, help="set the run's spending cap (e.g. raise it after a cap stop)")
     judge.add_argument("--force", action="store_true", help="judge even if cost.json says the run is still running")
+    rebuild = commands.add_parser("report", help="rebuild a run's metrics.csv and report.md from its files (no calls)")
+    rebuild.add_argument("run_dir", type=Path)
     args = parser.parse_args(argv)
 
     try:
         if args.command == "judge":
             print(_judge(args, provider).describe())
+            return 0
+        if args.command == "report":
+            folder = RunFolder(args.run_dir.resolve())
+            record = folder.load_record()
+            write_outputs(folder, record, folder.path.parent.parent)
+            print(f"{folder.status(record).describe()}\nWrote {folder.path / 'report.md'} and metrics.csv")
             return 0
         config = load_config(args.config)
         root = args.config.parent

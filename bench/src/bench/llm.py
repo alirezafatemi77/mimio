@@ -95,6 +95,9 @@ class LoggedCall(BaseModel):
 
     role: Role
     conversation: str | None = None
+    requested_model: str | None = None
+    returned_model: str | None = None
+    system_fingerprint: str | None = None
     tokens_in: int = Field(default=0, ge=0)
     tokens_out: int = Field(default=0, ge=0)
     cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
