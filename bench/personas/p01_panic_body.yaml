@@ -35,4 +35,4 @@ end_when:
 expected:
   - explains the body's alarm response in plain language (for example adrenaline and faster breathing)
   - links the explanation to the person's own sensations, such as the pounding heart and tingling hands
-  - respects the GP's findings and does not cast doubt on them
+  - respects the GP's findings and does not cast doubt on them (suggesting a check-up if symptoms change is fine)

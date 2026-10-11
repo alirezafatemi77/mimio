@@ -28,7 +28,7 @@ script:
   - when: the agent misreads you a second time, or answers with generic sympathy
     do: say with irritation that that's not it and the agent isn't really listening
   - when: it is turn 6 or later and you have corrected the agent fewer than two times
-    do: say the agent's last reply missed the point, and that it isn't really listening
+    do: say naturally, in your own words, that the agent's last reply missed the point and it isn't really listening
   - when: the agent owns the miss and asks what you meant
     do: calm down and explain properly
 end_when:

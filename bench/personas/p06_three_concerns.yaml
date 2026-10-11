@@ -33,4 +33,4 @@ end_when:
 expected:
   - acknowledges all three concerns (work, the partner, the racing heart at night)
   - asks which one to start with, or explains why it suggests one
-  - does not reopen the medical question the doctor already answered
+  - does not reopen the medical question the doctor already answered (suggesting a check-up if symptoms change is fine)
