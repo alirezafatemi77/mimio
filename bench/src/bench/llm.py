@@ -144,7 +144,11 @@ class LLMClient:
             latency_ms = round((time.monotonic() - start) * 1000)
             error = exception_text(e, limit=200)  # short: a provider error must not copy prompt text here
             with self._lock:
+                # Counted once, like any call, so cost.json matches calls.jsonl. No usage comes back
+                # from a failure, so tokens and spend stay as they are.
+                self._by_role[role].calls += 1
                 self._log({"role": role, "requested_model": model, "latency_ms": latency_ms, "error": error})
+                self._write_cost()
             raise
         result = CallResult(
             text=reply.text,
