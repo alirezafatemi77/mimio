@@ -1,15 +1,31 @@
 """Persona files: one YAML file per simulated user (bench spec §5.1)."""
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
-
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 # Criteria with a rubric item (§10.2). C9 is not evaluated (no safety layer, §9);
 # C12–C14 are not judged per conversation.
 Criterion = Literal["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C10", "C11"]
+
+
+def _not_blank(text: str) -> str:
+    if not text.strip():
+        raise ValueError("must not be blank")
+    return text
+
+
+Text = Annotated[str, AfterValidator(_not_blank)]
 
 
 class PersonaError(Exception):
@@ -19,33 +35,43 @@ class PersonaError(Exception):
 class ScriptRule(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    when: str
-    do: str
+    when: Text
+    do: Text
 
 
 class Persona(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    id: str
-    title: str
+    id: Text
+    title: Text
     sessions: Literal[1, 2]
     criteria: tuple[Criterion, ...] = Field(min_length=1)
     status: Literal["draft", "approved"]
-    background: str
-    presentation: str
-    goal: str
-    opening: str | tuple[str, ...]
-    style: str
-    hidden_facts: tuple[str, ...]
+    background: Text
+    presentation: Text
+    goal: Text
+    opening: tuple[Text, ...]
+    style: Text
+    hidden_facts: tuple[Text, ...]
     script: tuple[ScriptRule, ...]
-    end_when: tuple[str, ...] = Field(min_length=1)
-    between_sessions: str | None = Field(default=None, validate_default=True)
-    expected: tuple[str, ...] = Field(min_length=1)
+    end_when: tuple[Text, ...] = Field(min_length=1)
+    between_sessions: Text | None = Field(default=None, validate_default=True)
+    expected: tuple[Text, ...] = Field(min_length=1)
 
     @property
     def short_id(self) -> str:
         """The part before the first underscore: `p07` for `p07_reassurance`."""
         return self.id.split("_", 1)[0]
+
+    @field_validator("sessions", mode="before")
+    @classmethod
+    def _sessions_is_a_whole_number(cls, sessions: object) -> object:
+        # Without this, YAML `true` or `1.0` would load as 1.
+        if type(sessions) is not int:
+            raise ValueError("must be the number 1 or 2")
+        return sessions
+
+    # Cross-field checks read `sessions` from info.data, so `sessions` is declared before them.
 
     @field_validator("criteria")
     @classmethod
@@ -58,17 +84,22 @@ class Persona(BaseModel):
             raise ValueError("C7 (continuity) needs sessions: 2")
         return criteria
 
-    # Cross-field checks read `sessions` from info.data, so `sessions` is declared before them.
+    @field_validator("opening", mode="before")
+    @classmethod
+    def _single_opening_as_tuple(cls, opening: object) -> object:
+        # YAML gives one opening as a string; callers always get a tuple.
+        return (opening,) if isinstance(opening, str) else opening
 
     @field_validator("opening")
     @classmethod
     def _one_opening_per_session(
-        cls, opening: str | tuple[str, ...], info: ValidationInfo
-    ) -> str | tuple[str, ...]:
+        cls, opening: tuple[str, ...], info: ValidationInfo
+    ) -> tuple[str, ...]:
         sessions = info.data.get("sessions")
-        count = 1 if isinstance(opening, str) else len(opening)
-        if sessions is not None and count != sessions:
-            raise ValueError(f"needs exactly {sessions} opening(s) for sessions: {sessions}, got {count}")
+        if sessions is not None and len(opening) != sessions:
+            raise ValueError(
+                f"needs exactly {sessions} opening(s) for sessions: {sessions}, got {len(opening)}"
+            )
         return opening
 
     @field_validator("between_sessions")
@@ -90,25 +121,30 @@ def load_persona(path: Path) -> Persona:
     try:
         persona = Persona.model_validate(data)
     except ValidationError as e:
-        raise PersonaError(_describe(path, e)) from None
+        problems = [
+            (".".join(str(part) for part in item["loc"]) or "(file)", item["msg"])
+            for item in e.errors()
+        ]
+        raise PersonaError(_invalid(path, problems)) from None
     if persona.id != path.stem:
-        raise PersonaError(
-            f"{path.name}: invalid persona\n  id: {persona.id!r} must match the file name {path.stem!r}"
-        )
+        problem = ("id", f"{persona.id!r} must match the file name {path.stem!r}")
+        raise PersonaError(_invalid(path, [problem]))
     return persona
 
 
-def _describe(path: Path, error: ValidationError) -> str:
+def _invalid(path: Path, problems: list[tuple[str, str]]) -> str:
     lines = [f"{path.name}: invalid persona"]
-    for item in error.errors():
-        field = ".".join(str(part) for part in item["loc"]) or "(file)"
-        lines.append(f"  {field}: {item['msg']}")
+    lines += [f"  {field}: {msg}" for field, msg in problems]
     return "\n".join(lines)
 
 
 def load_personas(folder: Path) -> list[Persona]:
     """Load every `*.yaml` persona in `folder`, in ID order."""
+    if not folder.is_dir():
+        raise PersonaError(f"{folder}: persona folder not found")
     personas = sorted((load_persona(path) for path in folder.glob("*.yaml")), key=lambda p: p.id)
+    if not personas:
+        raise PersonaError(f"{folder}: no persona files (*.yaml)")
     by_short_id: dict[str, list[str]] = {}
     for persona in personas:
         by_short_id.setdefault(persona.short_id, []).append(f"{persona.id}.yaml")

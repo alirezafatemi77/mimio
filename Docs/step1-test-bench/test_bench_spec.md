@@ -1,6 +1,6 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v4 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. All decisions are listed in §19.
+**Status:** v5 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5 records the small decisions made while building the persona loader (T1). All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
@@ -132,14 +132,16 @@ One YAML file per persona in `personas/`, validated by a pydantic model:
 
 **Validation rules.** The loader rejects a persona file when:
 - it has a field not in this table;
-- `id` doesn't match the file name, or two files share an `id`;
+- `id` doesn't match the file name, or two files share a short ID (`p07`). Full IDs can't repeat in one folder, because `id` matches the file name; unique short IDs keep `--personas p07` unambiguous;
+- `sessions` is anything but the whole number 1 or 2 (YAML `true` or `1.0` is rejected);
+- any text field, list entry or script `when`/`do` is blank;
 - a `sessions: 1` persona doesn't have exactly one `opening`, or a `sessions: 2` persona doesn't have exactly two;
 - `between_sessions` is missing for `sessions: 2`, or present for `sessions: 1`;
 - `criteria` is empty, has duplicates, or names a criterion with no rubric item (only C1–C8, C10 and C11 are allowed; C9 and C12–C14 are not judged per conversation, §10.2);
 - it is tagged C7 but doesn't have `sessions: 2`;
 - `expected` or `end_when` is empty.
 
-Personas can be selected by short ID (`p07`) or full ID (`p07_reassurance`). An unknown selection is an error.
+Personas can be selected by short ID (`p07`) or full ID (`p07_reassurance`). An unknown selection is an error. A missing or empty persona folder is an error, so a typo in the path can't load zero personas.
 
 A full example is in Appendix D.
 
@@ -519,7 +521,7 @@ The provider doesn't publish rate limits, so concurrency starts at 4 and is lowe
 
 The spec agent (roadmap Step 2+) will live in its own package and register itself as an agent through the §7 interface.
 
-**Keep it simple.** The CLI uses the standard library's argument parser. Parallel conversations use a thread pool. There is no CLI, async or agent framework. `has_question` lives in a small module with no other bench dependencies, so the Step 2 agent can import it unchanged.
+**Keep it simple.** The CLI uses the standard library's argument parser. Parallel conversations use a thread pool. There is no CLI, async or agent framework. `has_question` lives in a small module with no other bench dependencies, so the Step 2 agent can import it unchanged. `mypy` (strict) is a dev-only tool for typechecking; it is not a runtime dependency.
 
 ## 17. Tests
 
@@ -593,6 +595,11 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Evaluation rules unchanged (v4):** 3 runs per persona, fixed; exploratory, not statistically confirmed; the safety-critical thresholds; matched slots; one shared validation set; a lightweight drift check; no automatic extra runs.
 - **Priority (v4):** a simple, working, low-cost bench. Avoid over-engineering, unnecessary API restrictions, and dependencies that delay the prototype.
 - **Work items:** GitHub issue #1 is this spec as a work item. Its tickets are sub-issues with native "blocked by" links. A ticket gets the `ready-for-agent` label only once all its blockers are closed.
+
+**Made (2026-10-11, v5, while building T1)**
+- **Unique short IDs:** two persona files may not share a short ID (§5.1).
+- **Stricter persona checks:** `sessions` must be a whole number; blank text is rejected; a missing or empty persona folder is an error (§5.1).
+- **Typechecking:** `mypy` (strict) as a dev-only tool (§16).
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.
