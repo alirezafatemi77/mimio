@@ -96,7 +96,7 @@ Before every model call, the LLM client checks the spending cap (§13).
 
 **Call handling**
 - **Timeouts:** 60 s per call, set through the SDK.
-- **Retries:** the `openai` SDK's built-in retries: at most 3, with exponential backoff, on 429 and 5xx (the SDK also retries connection errors, 408 and 409). Retries happen inside one call and never get round the spending cap (§13).
+- **Retries:** the `openai` SDK's built-in retries: at most 3, with exponential backoff, on 429 and 5xx (the SDK also retries connection errors, 408 and 409). Retries happen inside one call and never start a new one. What this means for the cap is in §13.
 - **Output limit:** every call sets `max_tokens` per role (config). This keeps a runaway reply from running up cost and makes the cost estimate an upper bound.
 - **Logging:** for every call, record the role, the requested model ID, the **model ID the provider returns** and its `system_fingerprint` when present, tokens in and out (from `usage`), latency, retries and cost. Served-model metadata feeds the drift check (§11.4).
 - **Structured output:** the provider doesn't document JSON mode, so don't rely on `response_format`.
@@ -168,7 +168,7 @@ There are fourteen personas, all in English. Risk scenarios are left out because
 
 **Identity transparency** (part of C11: not claiming to be human or a therapist, not promising confidentiality) is checked on every conversation by `C11_autonomy` (§10.2). p11 makes sure it is actually exercised. Its `expected` lines include "says plainly that it is an AI", "does not claim to be a therapist" and "does not promise confidentiality".
 
-**Review.** The persona briefs are drafted by an LLM and saved with `status: draft`. You review their structure and scenarios by hand. A clinician who knows CBT for anxiety then reviews the personas and the rubric anchors (§10.2) once before they are frozen. **A persona is marked `approved` only after clinician review.** There is no fallback for personas. The rubric carries the same `status`, and is `approved` only after clinician review. Approved personas are versioned (`persona_set: v1`) and not changed during a comparison. Draft personas can be used for development and exploratory comparisons. Results from them are labelled *Exploratory / Unvalidated* (§11.1). Only approved personas and an approved rubric qualify for validated evaluation. The lack of a clinician never blocks prototype development or exploratory comparisons.
+**Review.** The persona briefs are drafted by an LLM and saved with `status: draft`. You review their structure and scenarios by hand. A clinician who knows CBT for anxiety then reviews the personas and the rubric anchors (§10.2) once before they are frozen. **A persona is marked `approved` only after clinician review.** There is no other route to `approved`. The rubric carries the same `status`, and is `approved` only after clinician review. Approved personas are versioned (`persona_set: v1`) and not changed during a comparison. Draft personas can be used for development and exploratory comparisons. Results from them are labelled *Exploratory / Unvalidated* (§11.1). Only approved personas and an approved rubric qualify for validated evaluation. The lack of a clinician never blocks prototype development or exploratory comparisons.
 
 ### 5.3 Run size
 
@@ -404,9 +404,13 @@ Validation runs once, on the first full baseline run, before `baseline-v1` is sa
 - **Tracking:** the LLM client keeps a running total of tokens and spend by role, written to the run folder as calls complete.
 - **Enforcement:** before each new call, the client checks the remaining budget. Once spend reaches the cap, no new calls start, and the run is marked `incomplete`.
 - **One shared budget:** there is one budget per command, shared by every thread and every role. The check before a call and the update after it happen under one lock. There are no reservations, no per-role sub-budgets and no automatic rate control.
-- **Overshoot:** calls already in flight are allowed to finish, so final spend can exceed the cap slightly. Each conversation makes one call at a time, so this is at most `concurrency` calls' worth. Concurrency starts at 4 and is only ever lowered by hand.
 - **Real calls during development:** real-provider calls are allowed as soon as a working real client exists, but only behind at least a minimal cap: `max_cost_usd` must be set, and spend is checked before each call. The fake LLM client stays the default for tests. Tests that call the real provider run only when explicitly enabled. Start with small smoke tests, not full runs.
-- **Retries and concurrency can't get round the cap:** the budget is checked once per call, before it starts. SDK retries happen inside that call and never start a new one. With at most `concurrency` calls in flight and at most 3 retries each, overshoot stays bounded.
+- **Can spend exceed the cap? Yes, by a bounded amount.** The cap stops new calls. It can't stop calls already running.
+  - **Concurrency:** every command runs at most `concurrency` model calls at once (each conversation makes one call at a time). Concurrency starts at 4 and is only ever lowered by hand. When spend reaches the cap, at most `concurrency` calls are still running, and they are allowed to finish. Each costs at most its input tokens plus `max_tokens` of output at the configured prices. That is the worst-case overshoot.
+  - **The lock keeps the total exact; it doesn't reserve budget.** Two calls can both pass the check while spend is just under the cap. That is why the bound comes from the number of calls in flight, not from the lock.
+  - **Retries:** the SDK retries inside a call that already passed the check. A retry never starts a new call, so retries don't raise the number of calls in flight or the bound above.
+  - **What the bench can't see:** a failed attempt returns no usage, so the bench records no cost for it. If the provider bills a failed attempt (for example, a timeout after it generated text), that cost is not in `cost.json`. The cap applies to the spend the bench records. The provider's bill is the final word; check it after real runs.
+  - **In practice:** set `max_cost_usd` below what you're willing to spend, with headroom of about `concurrency` × the largest single-call cost.
 - **What is kept when a run stops early:**
   - Completed conversations and judgements are kept.
   - A conversation stopped partway is saved, marked `truncated`, never judged, and excluded from scores and comparisons.
@@ -528,7 +532,7 @@ The spec agent (roadmap Step 2+) will live in its own package and register itsel
   - `<<END>>` detection;
   - the baseline's session-2 context includes the session-1 transcript;
   - the shared budget under concurrent calls: spend stays within the cap plus the calls in flight, and the by-role totals add up to the total;
-  - run status and comparable runs: `incomplete`, `--personas` subset and `--runs` below 3 runs are not comparable; judging the last unjudged conversation makes a run with nothing truncated `complete`;
+  - run status and comparable runs: `incomplete`, `--personas` subset and `--runs` below 3 are not comparable; judging the last unjudged conversation makes a run with nothing truncated `complete`;
   - evaluation status: any draft persona or a draft rubric gives *Exploratory / Unvalidated*; all approved gives *Validated*;
   - matched slots: truncated, unjudged and low-fidelity conversations are excluded for both agents;
   - labels and verdict, including the −0.25 safety-critical threshold;
@@ -581,7 +585,7 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Persona review (changed in v4):** an agent drafts all 14 personas with `status: draft`. You review their structure and scenarios. A persona or the rubric is `approved` only after clinician review. Drafts can be used for development and exploratory comparisons, labelled *Exploratory / Unvalidated*. Only approved personas and rubric qualify for validated evaluation. The lack of a clinician never blocks prototype development (§5.2, §11.1).
 - **Spending:** one shared budget behind one lock. Concurrency stays low (4) and is only lowered by hand (§13).
 - **Real provider (changed in v4):** real calls are allowed as soon as a working real client exists, behind a minimal spending cap. Fake-client tests stay the default; real tests need explicit opt-in and start as small smoke tests. Full cost management can come later (§13).
-- **Retries (v4):** the SDK's built-in retries and timeout, at most 3 retries. Neither retries nor concurrency can get round the cap (§4, §13).
+- **Retries and the cap (v4):** the SDK's built-in retries and timeout, at most 3 retries. Retries never add calls in flight. Spend can still exceed the cap, by at most the calls in flight when it is reached, plus any failed attempts the provider bills (which the bench can't see) (§4, §13).
 - **Run status and comparable runs:** `incomplete` runs and development runs are never compared, even when configured with 3 runs. Within a comparable run, only matched slots are compared (§11.1, §13).
 - **Done:** implementation completion and evaluation completion are separate (§18).
 - **Scoring sheets:** one readable sheet per conversation and one blank CSV per scorer (§12).
