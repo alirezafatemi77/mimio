@@ -5,6 +5,7 @@ Every model call in the bench goes through one `LLMClient`. It picks the model, 
 itself goes to a `Provider`: `OpenAIProvider` (real) or `FakeProvider`, which tests inject.
 """
 
+import copy
 import json
 import os
 import threading
@@ -174,8 +175,18 @@ class LLMClient:
             if spent and role in spent:
                 self._by_role[role] = spent[role].model_copy()
         self._status: RunStatus = "running"
+        self._conversation: str | None = None  # set on a view from for_conversation()
         with self._lock:
             self._write_cost()
+
+    def for_conversation(self, conversation_id: str) -> "LLMClient":
+        """A view of this client whose calls are tagged with `conversation_id` in calls.jsonl.
+
+        It shares everything else: the lock, the budget and its totals, the call log and cost.json.
+        """
+        view = copy.copy(self)
+        view._conversation = conversation_id
+        return view
 
     @property
     def spent_usd(self) -> float:
@@ -260,7 +271,9 @@ class LLMClient:
         write_atomic(self._cost_file, json.dumps(cost, indent=2) + "\n")
 
     def _log(self, line: dict[str, object]) -> None:
-        """Append one call to calls.jsonl. Call with the lock held."""
+        """Append one call to calls.jsonl, tagged with its conversation if any. Call with the lock held."""
+        if self._conversation is not None:
+            line = {"conversation": self._conversation, **line}
         if self._calls_log is not None:
             with self._calls_log.open("a", encoding="utf-8") as log:
                 log.write(json.dumps(line) + "\n")

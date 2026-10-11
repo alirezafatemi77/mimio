@@ -2,6 +2,7 @@
 
 import json
 import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -16,6 +17,7 @@ from bench.llm import BudgetExhausted, LLMClient, Provider
 from bench.parallel import raise_if_failed, run_in_parallel
 from bench.personas import Persona, load_personas, select_personas
 from bench.rubric import load_rubric, rubric_path
+from bench.metrics import write_metrics_after
 from bench.run_folder import RunFolder, RunRecord, Slot
 from bench.simulator import Conversation, Simulator
 
@@ -58,9 +60,14 @@ def run_bench(
     folder.write_record(record, label)
     folder.snapshot_personas(personas, root / "personas")  # later judging uses exactly these
     client = LLMClient(config, provider, folder.calls_log, folder.cost_file)  # writes cost.json
+    finished = False
     try:
         rubric = load_rubric(rubric_path(root, config.rubric))
-        judge = Judge(client, rubric, load_judge_prompts(root, config.prompts.judge), record.judgement_stamp())
+        judge_prompts = load_judge_prompts(root, config.prompts.judge)
+
+        def judge_for(conversation: LLMClient) -> Judge:
+            return Judge(conversation, rubric, judge_prompts, record.judgement_stamp())
+
         prompts = SimulatorPrompts(
             template=read_prompt(root, config.prompts.simulator),
             note_template=(
@@ -69,9 +76,11 @@ def run_bench(
                 else ""
             ),
         )
-        _play_all(folder, record, {p.id: p for p in personas}, client, prompts, judge, root)
+        _play_all(folder, record, {p.id: p for p in personas}, client, prompts, judge_for, root)
+        finished = True
     finally:
         client.finish(folder.status(record).status)  # on every exit path
+        write_metrics_after(folder, record, rubric_path(root, config.rubric), finished)
     return folder.path
 
 
@@ -81,7 +90,7 @@ def _play_all(
     personas: dict[str, Persona],
     client: LLMClient,
     prompts: "SimulatorPrompts",
-    judge: Judge,
+    judge_for: Callable[[LLMClient], Judge],
     root: Path,
 ) -> None:
     """Play and judge every planned conversation, `run.concurrency` at a time. Raises if the run stopped."""
@@ -91,14 +100,15 @@ def _play_all(
     def play_one(slot: Slot) -> None:
         persona = personas[slot.persona]
         client.check_budget()  # spend may have reached the cap without any call failing yet
-        agent = make_agent(slot.agent, client, config, root / "prompts")  # fresh per persona run
+        tagged = client.for_conversation(slot.id)  # its calls are tagged with this conversation
+        agent = make_agent(slot.agent, tagged, config, root / "prompts")  # fresh per persona run
         simulator = Simulator(
-            client, persona, template=prompts.template, note_template=prompts.note_template, max_turns=config.run.max_turns
+            tagged, persona, template=prompts.template, note_template=prompts.note_template, max_turns=config.run.max_turns
         )
         user_id = f"{slot.persona}/run{slot.run}"  # the same in every session, so an agent can recognise a returning user
         if _play(agent, simulator, folder.transcript(slot), user_id, persona.sessions, config.run.max_turns, stop):
             # judged as soon as it finishes, under the cap; a truncated conversation never is
-            judge.judge(persona, folder.transcript(slot), folder.judgement(slot), stop)
+            judge_for(tagged).judge(persona, folder.transcript(slot), folder.judgement(slot), stop)
 
     # Conversations share nothing but the LLM client (and its budget and call log).
     failures = run_in_parallel(record.planned(), play_one, lambda slot: slot.id, config.run.concurrency, stop)

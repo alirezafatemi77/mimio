@@ -10,6 +10,7 @@ import threading
 
 from bench.judge import Judge, load_judge_prompts
 from bench.llm import LLMClient, Provider, recover_spent
+from bench.metrics import write_metrics_after
 from bench.parallel import raise_if_failed, run_in_parallel
 from bench.rubric import load_rubric, rubric_path
 from bench.run_folder import RunFolder, RunRecord, RunSummary, Slot
@@ -22,9 +23,10 @@ def judge_run(folder: RunFolder, record: RunRecord, provider: Provider) -> RunSu
     spent = recover_spent(folder.calls_log, folder.cost_file)  # fails closed before any API call
     client = LLMClient(config, provider, folder.calls_log, folder.cost_file, spent=spent)
     failures: list[str] = []
+    finished = False
     try:
         rubric = load_rubric(rubric_path(root, config.rubric))
-        judge = Judge(client, rubric, load_judge_prompts(root, config.prompts.judge), record.judgement_stamp())
+        judge_prompts = load_judge_prompts(root, config.prompts.judge)
         todo = [
             slot
             for slot in record.planned()
@@ -34,11 +36,14 @@ def judge_run(folder: RunFolder, record: RunRecord, provider: Provider) -> RunSu
 
         def judge_one(slot: Slot) -> None:
             client.check_budget()
+            judge = Judge(client.for_conversation(slot.id), rubric, judge_prompts, record.judgement_stamp())
             judge.judge(personas[slot.persona], folder.transcript(slot), folder.judgement(slot), stop)
 
         failures = run_in_parallel(todo, judge_one, lambda slot: slot.id, config.run.concurrency, stop)
+        finished = not failures
     finally:
         summary = folder.status(record)
         client.finish(summary.status)
+        write_metrics_after(folder, record, rubric_path(root, config.rubric), finished)
     raise_if_failed(failures, f"judging stopped. {summary.describe()} Run `bench judge` (without --all) to resume. First failure")
     return summary

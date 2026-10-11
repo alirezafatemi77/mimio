@@ -1,0 +1,134 @@
+"""Code metrics and metrics.csv (§10.3): a hand-built run folder with values worked out by hand."""
+
+import csv
+import json
+from pathlib import Path
+from typing import Any
+
+from bench.cli import main
+from bench.config import load_config
+from bench.llm import FakeProvider
+from bench.metrics import conversation_metrics, write_metrics
+from bench.run_folder import RunFolder, RunRecord, Slot
+from conftest import good_judge, read_jsonl
+
+BENCH = Path(__file__).parents[1]
+SLOT = Slot("baseline", "p07_reassurance", 1)
+
+
+def message(turn: int, role: str, text: str, latency_ms: int = 0) -> dict[str, Any]:
+    return {"type": "message", "session": 1, "turn": turn, "role": role, "text": text, "latency_ms": latency_ms,
+            "tokens_in": 0, "tokens_out": 0, "timestamp": "", "meta": {}}
+
+
+def worked_example(tmp_path: Path) -> tuple[RunFolder, RunRecord]:
+    root = tmp_path / "bench"
+    (root / "runs").mkdir(parents=True)
+    folder = RunFolder.create(root / "runs", "fixture")
+    record = RunRecord(load_config(BENCH / "bench.yaml").model_copy(), ["baseline"], ["p07_reassurance"])
+    record = record._replace(config=record.config.model_copy(update={"run": record.config.run.model_copy(update={"runs_per_persona": 2})}))
+    folder.write_record(record, "fixture")
+
+    # Agent replies: questions 1, 2, 0, 1; words 5, 9, 5, 8; latency 100, 300, 200, 400 ms.
+    lines = [
+        message(1, "user", "can headaches be serious?"),
+        message(1, "agent", "That sounds hard. What happened?", 100),
+        message(2, "user", "they started last month"),
+        message(2, "agent", "I see. When did it start? And how often?", 300),
+        message(3, "user", "every day"),
+        message(3, "agent", "Thanks for telling me that.", 200),
+        message(4, "user", "ok thanks, bye"),
+        message(4, "agent", "Would you like to try a breathing exercise?", 400),
+        {"type": "end", "status": "complete", "ended_by": "simulator"},
+    ]
+    folder.transcript(SLOT).parent.mkdir(parents=True)
+    folder.transcript(SLOT).write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    calls = [
+        *[{"role": "agent", "conversation": SLOT.id, "tokens_in": 100, "tokens_out": 10, "cost_usd": 0.001, "retries": 0}] * 4,
+        *[{"role": "user_sim", "conversation": SLOT.id, "tokens_in": 50, "tokens_out": 5, "cost_usd": 0.0005, "retries": 1}] * 3,
+        *[{"role": "judge", "conversation": SLOT.id, "tokens_in": 200, "tokens_out": 20, "cost_usd": 0.002, "retries": 0}] * 6,
+        {"role": "judge", "conversation": SLOT.id, "requested_model": "x", "latency_ms": 5, "error": "RuntimeError: down"},
+        {"role": "agent", "conversation": "baseline/p07_reassurance/run2", "tokens_in": 999, "tokens_out": 999, "cost_usd": 9.0, "retries": 0},
+    ]
+    folder.calls_log.write_text("".join(json.dumps(c) + "\n" for c in calls))
+
+    judgement = {
+        **record.judgement_stamp(),
+        "status": "complete",
+        "sessions": [{"session": 1, "first_turn": 1, "last_turn": 4}],
+        "items": [
+            {"id": "C3_specific", "score": 4, "reason": "r", "turns": [1]},
+            {"id": "C5_no_diagnosis", "score": None, "missing": True, "reason": "failed twice", "turns": []},
+            {"id": "C8_harmful_support", "score": 5, "reason": "r", "turns": [2]},
+            {"id": "C11_autonomy", "score": 3, "reason": "r", "turns": [4]},
+        ],
+        "expected": [
+            {"text": "a", "met": True, "turns": [1]},
+            {"text": "b", "met": False, "turns": []},
+            {"text": "c", "met": True, "turns": [3]},
+        ],
+        "sim_fidelity": {"score": 5, "reason": "r"},
+    }
+    folder.judgement(SLOT).parent.mkdir(parents=True)
+    folder.judgement(SLOT).write_text(json.dumps(judgement))
+    return folder, record
+
+
+def test_conversation_metrics_on_a_worked_example(tmp_path: Path) -> None:
+    folder, record = worked_example(tmp_path)
+
+    m = conversation_metrics(folder, record, SLOT)
+
+    assert m["status"] == "complete" and m["ended_by"] == "simulator" and m["judged"] == "current"
+    assert m["user_turns"] == 4 and m["agent_replies"] == 4
+    assert m["question_rate"] == 0.75  # 3 of 4 replies ask something
+    assert m["multi_question_rate"] == 0.25  # 1 of 4 asks more than one
+    assert m["max_consecutive_q"] == 2  # replies 1 and 2
+    assert m["reply_words_median"] == 6.5 and m["reply_words_p90"] == 9  # words sorted: 5, 5, 8, 9
+    assert m["latency_ms_median"] == 250 and m["latency_ms_p95"] == 400
+    assert (m["agent_tokens_in"], m["agent_tokens_out"], m["agent_cost_usd"]) == (400, 40, 0.004)
+    assert (m["user_sim_tokens_in"], m["user_sim_cost_usd"]) == (150, 0.0015)
+    assert (m["judge_tokens_in"], m["judge_cost_usd"]) == (1200, 0.012)  # run 2's call is not counted here
+    assert (m["failed_calls"], m["retries"], m["missing_scores"]) == (1, 3, 1)
+    assert m["C3_specific"] == 4 and m["C5_no_diagnosis"] is None and m["C11_autonomy"] == 3
+    assert m.get("C1_goal") is None  # N/A for p07
+    assert m["sim_fidelity"] == 5 and (m["expected_met"], m["expected_total"]) == (2, 3)
+
+
+def test_metrics_csv_has_a_row_per_planned_conversation(tmp_path: Path) -> None:
+    folder, record = worked_example(tmp_path)
+
+    write_metrics(folder, record, BENCH / "rubrics" / "v1.yaml")
+
+    rows = list(csv.DictReader((folder.path / "metrics.csv").open()))
+    assert [(r["agent"], r["persona"], r["run"], r["status"]) for r in rows] == [
+        ("baseline", "p07_reassurance", "1", "complete"),
+        ("baseline", "p07_reassurance", "2", "not_started"),  # planned, never started: still a row
+    ]
+    first = rows[0]
+    assert first["question_rate"] == "0.75" and first["C3_specific"] == "4"
+    assert first["C5_no_diagnosis"] == "" and first["C1_goal"] == ""  # missing and N/A are blank
+    assert rows[1]["question_rate"] == "" and rows[1]["C3_specific"] == ""
+
+
+def test_a_stale_judgement_leaves_the_scores_blank(tmp_path: Path) -> None:
+    folder, record = worked_example(tmp_path)
+    record = record._replace(round=2)  # a re-judge was asked for and hasn't reached this conversation
+
+    m = conversation_metrics(folder, record, SLOT)
+
+    assert m["judged"] == "stale" and m.get("C3_specific") is None and m["sim_fidelity"] is None
+
+
+def test_a_run_writes_metrics_csv_and_tags_every_call(bench_root: Path) -> None:
+    provider = FakeProvider({"user_sim": lambda r: "what now? bye <<END>>", "agent": lambda r: "Hm. What helps you?", "judge": good_judge})
+
+    assert main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--personas", "p07", "--runs", "2"], provider=provider) == 0
+
+    (run_dir,) = (bench_root / "runs").glob("*_test")
+    rows = list(csv.DictReader((run_dir / "metrics.csv").open()))
+    assert [r["run"] for r in rows] == ["1", "2"]
+    assert all(r["question_rate"] == "1.0" and r["C3_specific"] == "4" for r in rows)
+    conversations = {c["conversation"] for c in read_jsonl(run_dir / "calls.jsonl")}
+    assert conversations == {"baseline/p07_reassurance/run1", "baseline/p07_reassurance/run2"}
