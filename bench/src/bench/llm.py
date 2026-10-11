@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from bench.config import ROLES, Config, Role
 from bench.errors import BenchError, exception_text
-from bench.files import write_atomic
+from bench.files import read_jsonl, write_atomic
 
 
 class _Frozen(BaseModel):
@@ -95,11 +95,25 @@ class LoggedCall(BaseModel):
 
     role: Role
     conversation: str | None = None
+    returned_model: str | None = None
+    system_fingerprint: str | None = None
     tokens_in: int = Field(default=0, ge=0)
     tokens_out: int = Field(default=0, ge=0)
     cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     retries: int = Field(default=0, ge=0)
     error: str | None = None
+
+
+def read_logged_calls(calls_log: Path) -> list[LoggedCall]:
+    """The calls in calls.jsonl that can be read, for metrics and reports. Lines that can't are skipped:
+    spend recovery (`recover_spent`) is the strict reader, which fails closed instead."""
+    calls = []
+    for record in read_jsonl(calls_log):
+        try:
+            calls.append(LoggedCall.model_validate(record))
+        except ValidationError:
+            continue
+    return calls
 
 
 def sum_by_role(calls: Iterable[LoggedCall]) -> dict[Role, RoleSpend]:

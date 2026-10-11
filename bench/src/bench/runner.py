@@ -16,8 +16,7 @@ from bench.judge import Judge, judge_factory
 from bench.llm import BudgetExhausted, LLMClient, Provider
 from bench.parallel import raise_if_failed, run_in_parallel
 from bench.personas import Persona, load_personas, select_personas
-from bench.rubric import rubric_path
-from bench.metrics import write_metrics_after
+from bench.report import write_outputs_after
 from bench.run_folder import RunFolder, RunRecord, Slot
 from bench.simulator import Conversation, Simulator
 
@@ -59,6 +58,7 @@ def run_bench(
     record = RunRecord(config, agent_names, [p.id for p in personas])
     folder.write_record(record, label)
     folder.snapshot_personas(personas, root / "personas")  # later judging uses exactly these
+    folder.snapshot_rubric(config.rubric)  # the report reads its status as it was when judged
     client = LLMClient(config, provider, folder.calls_log, folder.cost_file)  # writes cost.json
     finished = False
     try:
@@ -75,7 +75,7 @@ def run_bench(
         finished = True
     finally:
         client.finish(folder.status(record).status)  # on every exit path
-        write_metrics_after(folder, record, rubric_path(root, config.rubric), finished)
+        write_outputs_after(folder, record, finished)
     return folder.path
 
 

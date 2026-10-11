@@ -7,18 +7,14 @@ Percentiles use the nearest rank, which is exact for the small samples here.
 
 import csv
 import io
-import json
 import math
 import statistics
-import sys
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
-
 from bench.config import Role
-from bench.files import read_jsonl, write_atomic
-from bench.llm import LoggedCall, RoleSpend, sum_by_role
+from bench.files import read_json, read_jsonl, write_atomic
+from bench.llm import RoleSpend, SpendUnknown, read_logged_calls, recover_spent, sum_by_role
 from bench.questions import question_count
 from bench.rubric import load_rubric
 from bench.run_folder import RunFolder, RunRecord, Slot
@@ -43,7 +39,9 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
     Usage comes from the conversation's tagged lines in calls.jsonl. A role with untagged lines (a log from
     before calls were tagged) can't be attributed from the log: agent and simulator usage then comes from
     the transcript, where each message records its call's tokens (priced at the run's prices); judge usage,
-    failed calls and retries are left unknown (None). Never reported as zero.
+    failed calls and retries are left unknown (None). A damaged log (a line that can't be read, or lines
+    lost: what spend recovery checks) may be missing any conversation's calls, so all of its usage, failed
+    calls and retries are unknown. Never reported as zero.
     """
     state = folder.judgement_state(slot, record)
     metrics: dict[str, Any] = {"status": folder.conversation_status(slot), "judgement_state": state}
@@ -70,21 +68,22 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
         "latency_ms_p95": _nearest_rank(latencies, 0.95),
     }
 
-    every_call = _logged_calls(folder)
+    every_call = read_logged_calls(folder.calls_log)
     untagged = {call.role for call in every_call if call.conversation is None}
+    damaged = not _log_is_whole(folder)
     calls = [call for call in every_call if call.conversation == slot.id]
     from_log = sum_by_role(calls)
     from_transcript = _transcript_usage(messages, record)
     for role in CONVERSATION_ROLES:
-        usage = from_log[role] if role not in untagged else from_transcript.get(role)
+        usage = None if damaged else from_log[role] if role not in untagged else from_transcript.get(role)
         metrics[f"{role}_tokens_in"] = None if usage is None else usage.tokens_in
         metrics[f"{role}_tokens_out"] = None if usage is None else usage.tokens_out
         metrics[f"{role}_cost_usd"] = None if usage is None else round(usage.cost_usd, 10)
-    metrics["failed_calls"] = None if untagged else sum(call.error is not None for call in calls)
-    metrics["retries"] = None if untagged else sum(call.retries for call in calls)
+    metrics["failed_calls"] = None if damaged or untagged else sum(call.error is not None for call in calls)
+    metrics["retries"] = None if damaged or untagged else sum(call.retries for call in calls)
 
     # scores, and the count of missing ones, only from a current judgement (a stale one is outdated)
-    judgement = _json(folder.judgement(slot)) if state == "current" else {}
+    judgement = read_json(folder.judgement(slot)) if state == "current" else {}
     items = judgement.get("items", [])
     expected = judgement.get("expected", [])
     fidelity = judgement.get("sim_fidelity", {})
@@ -116,15 +115,13 @@ def write_metrics(folder: RunFolder, record: RunRecord, rubric_file: Path) -> No
     write_atomic(folder.path / "metrics.csv", out.getvalue())
 
 
-def write_metrics_after(folder: RunFolder, record: RunRecord, rubric_file: Path, finished: bool) -> None:
-    """Write metrics.csv at the end of a command. If the command is already failing, a failure here only
-    warns, so it can't hide the real error (`bench report` rebuilds the file later)."""
+def _log_is_whole(folder: RunFolder) -> bool:
+    """Whether calls.jsonl holds every call: no unreadable line and none lost (spend recovery's checks)."""
     try:
-        write_metrics(folder, record, rubric_file)
-    except Exception as e:
-        if finished:
-            raise
-        print(f"bench: warning: couldn't write metrics.csv: {type(e).__name__}: {e}", file=sys.stderr)
+        recover_spent(folder.calls_log, folder.cost_file)
+    except SpendUnknown:
+        return False
+    return True
 
 
 def _transcript_usage(messages: list[dict[str, Any]], record: RunRecord) -> dict[Role, RoleSpend]:
@@ -168,21 +165,3 @@ def _nearest_rank(values: list[int], q: float) -> int | None:
         return None
     ordered = sorted(values)
     return ordered[max(math.ceil(q * len(ordered)) - 1, 0)]
-
-
-def _logged_calls(folder: RunFolder) -> list[LoggedCall]:
-    calls = []
-    for record in read_jsonl(folder.calls_log):
-        try:
-            calls.append(LoggedCall.model_validate(record))
-        except ValidationError:
-            continue  # not a call line this version understands; spend recovery is the strict reader
-    return calls
-
-
-def _json(path: Path) -> dict[str, Any]:
-    try:
-        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data

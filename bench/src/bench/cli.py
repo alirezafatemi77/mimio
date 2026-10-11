@@ -10,6 +10,7 @@ from bench.dry_run import dry_run_report
 from bench.errors import BenchError
 from bench.llm import Provider, real_provider
 from bench.rejudge import judge_run
+from bench.report import write_outputs
 from bench.run_folder import RunFolder, RunSummary
 from bench.runner import resolve_selection, run_bench
 
@@ -35,11 +36,19 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     judge.add_argument("--rubric", help="judge under another rubric version (needs --all)")
     judge.add_argument("--max-cost-usd", type=float, help="set the run's spending cap (e.g. raise it after a cap stop)")
     judge.add_argument("--force", action="store_true", help="judge even if cost.json says the run is still running")
+    report_cmd = commands.add_parser("report", help="rebuild a run's metrics.csv and report.md from its files (no calls)")
+    report_cmd.add_argument("run_dir", type=Path)
     args = parser.parse_args(argv)
 
     try:
         if args.command == "judge":
             print(_judge(args, provider).describe())
+            return 0
+        if args.command == "report":
+            folder = RunFolder(args.run_dir.resolve())
+            record = folder.load_record()
+            write_outputs(folder, record)
+            print(f"{folder.status(record).describe()}\nWrote {folder.path / 'report.md'} and metrics.csv")
             return 0
         config = load_config(args.config)
         root = args.config.parent
@@ -92,6 +101,8 @@ def _judge(args: argparse.Namespace, provider: Provider | None) -> RunSummary:
     # --all starts a new judging round: every earlier judgement is then stale until judged again
     record = record._replace(config=config, round=record.round + 1 if args.rejudge_all else record.round)
     provider = provider or real_provider(config)
+    if args.rejudge_all:  # the new round is judged under the rubric as it is now; a plain judge keeps its round's copy
+        folder.snapshot_rubric(config.rubric)
     folder.log_judging(record, args.rejudge_all)
     return judge_run(folder, record, provider)
 
