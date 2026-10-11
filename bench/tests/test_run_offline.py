@@ -28,7 +28,7 @@ def scripted() -> FakeProvider:
     return FakeProvider(
         {
             "user_sim": ["what should i do then", "ok thanks, that helps <<END>>"],
-            "agent": ["reply one", "reply two"],
+            "agent": ["reply one", "reply two", "reply three"],
         }
     )
 
@@ -93,7 +93,7 @@ def test_one_conversation_writes_a_complete_run_folder(bench_root: Path) -> None
     assert saved["selection"] == {"agents": ["baseline"], "personas": ["p07_reassurance"], "label": "test"}
     assert saved["git"]["commit"]
 
-    # the transcript: opening verbatim, <<END>> stripped, no agent reply after the end
+    # the transcript: opening verbatim, <<END>> stripped, the agent answers the last message too
     lines = read_jsonl(run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run1.jsonl")
     messages = [(m["turn"], m["role"], m["text"]) for m in lines if m["type"] == "message"]
     assert messages == [
@@ -102,6 +102,7 @@ def test_one_conversation_writes_a_complete_run_folder(bench_root: Path) -> None
         (2, "user", "what should i do then"),
         (2, "agent", "reply two"),
         (3, "user", "ok thanks, that helps"),
+        (3, "agent", "reply three"),
     ]
     for m in lines[:-1]:
         assert m["session"] == 1
@@ -110,7 +111,7 @@ def test_one_conversation_writes_a_complete_run_folder(bench_root: Path) -> None
 
     # calls.jsonl: one line per model call; turn 1 is the opening, so no simulator call
     calls = read_jsonl(run_dir / "calls.jsonl")
-    assert [c["role"] for c in calls] == ["agent", "user_sim", "agent", "user_sim"]
+    assert [c["role"] for c in calls] == ["agent", "user_sim", "agent", "user_sim", "agent"]
     assert calls[0]["requested_model"] == "<agent-model-id>"
     assert calls[1]["returned_model"] == "<user-sim-model-id>"
     for c in calls:
@@ -195,16 +196,16 @@ def test_each_persona_run_gets_a_fresh_agent(bench_root: Path) -> None:
     provider = FakeProvider(
         {
             "user_sim": ["run one ends <<END>>", "run two ends <<END>>"],
-            "agent": ["first run reply", "second run reply"],
+            "agent": ["first run reply", "second run reply", "answer", "answer"],
         }
     )
     run_dir = run_bench(bench_root, provider, "--personas", "p07", "--runs", "2")
 
     agent_calls = [r for r in provider.requests if r.role == "agent"]
-    # each run's only agent call sees just its own opening: no trace of the other run, in any order
-    assert len(agent_calls) == 2
+    # 2 calls per run; every call holds its own run's opening exactly once: no trace of the other run
+    assert len(agent_calls) == 4
     for call in agent_calls:
-        assert [(m.role, m.content) for m in call.messages[1:]] == [("user", OPENING)]
+        assert sum(m.content == OPENING for m in call.messages) == 1
     assert (run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run2.jsonl").exists()
 
 
@@ -258,8 +259,8 @@ def test_every_persona_run_and_agent_is_played_in_parallel(
 ) -> None:
     add_persona(bench_root, "p02_vent")
     edit_config(lambda c: c["run"].update(concurrency=4))
-    # 2 personas x 3 runs x 2 agents = 12 conversations, each: opening, agent reply, "bye <<END>>".
-    provider = FakeProvider({"user_sim": ["bye <<END>>"] * 12, "agent": ["baseline reply"] * 6}, delay_s=0.01)
+    # 2 personas x 3 runs x 2 agents = 12 conversations, each: opening, reply, "bye <<END>>", reply.
+    provider = FakeProvider({"user_sim": ["bye <<END>>"] * 12, "agent": ["baseline reply"] * 12}, delay_s=0.01)
 
     run_dir = run_bench(bench_root, provider, "--agents", f"baseline,{echo_agent}", "--runs", "3")
 
@@ -269,7 +270,7 @@ def test_every_persona_run_and_agent_is_played_in_parallel(
                 lines = read_jsonl(run_dir / "transcripts" / agent / persona / f"run{k}.jsonl")
                 assert lines[-1] == {"type": "end", "status": "complete", "ended_by": "simulator"}
     calls = read_jsonl(run_dir / "calls.jsonl")  # every line is whole, valid JSON
-    assert len(calls) == 6 + 12  # baseline replies + simulator turns; the echo agent makes no calls
+    assert len(calls) == 12 + 12  # baseline replies + simulator turns; the echo agent makes no calls
     assert 1 < provider.max_in_flight <= 4  # really in parallel, never above the pool size
 
 
@@ -303,10 +304,14 @@ def test_an_agent_listed_twice_is_an_error(bench_root: Path, capsys: pytest.Capt
 def test_no_conversation_starts_once_the_cap_is_reached(
     bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Run 1's last call (the simulator saying bye) pushes spend past the cap without anything failing.
-    # Run 2 must not start: no transcript, and the run reports the cap.
-    edit_config(lambda c: tiny_cap(c, priced_role="user_sim"))
-    provider = FakeProvider({"user_sim": ["bye <<END>>"] * 2, "agent": ["reply"] * 2})
+    # Run 1's last call (the agent answering the goodbye) pushes spend past the cap without anything
+    # failing. Run 2 must not start: no transcript, and the run reports the cap.
+    def two_agent_calls_pass_the_cap(c: dict[str, Any]) -> None:
+        c["prices_usd_per_mtok"]["<agent-model-id>"] = {"in": 0.0, "out": 1000.0}  # "a b" = 2 tokens = $0.002
+        c["run"].update(max_cost_usd=0.003, concurrency=1)
+
+    edit_config(two_agent_calls_pass_the_cap)
+    provider = FakeProvider({"user_sim": ["bye <<END>>"] * 2, "agent": ["a b"] * 4})
 
     code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "2"], provider=provider)
 

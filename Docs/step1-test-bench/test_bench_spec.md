@@ -1,6 +1,6 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v9 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v9 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4) and cost management (T5). All decisions are listed in §19.
+**Status:** v10 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v10 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5) and two-session personas (T3). All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
@@ -197,7 +197,7 @@ Calls per agent for a full run, at most:
   - end with the marker `<<END>>` when an `end_when` condition is met.
 - **What it sees:** the conversation so far with the roles flipped (agent messages as the other party), plus the current turn number, so scripted rules like "at turn 6" can fire.
 - **What it hides:** the agent never sees the persona file, the goal or the hidden facts.
-- **Ending:** when the simulator writes `<<END>>`, its last message is saved and the agent does not reply: the person has left. Anything after the marker is dropped.
+- **Ending:** when the simulator writes `<<END>>`, its last message goes to the agent like any other and the agent's reply is saved; then the session ends. So any agent with memory has the whole session, and in session 2 the baseline sees the full session-1 transcript (§8). Anything after the marker is dropped; a bare `<<END>>` ends the session with no further message.
 - **Second sessions** (`sessions: 2`): the simulator gets the session-1 transcript, the `between_sessions` note and a "one week later" note. What the agent gets depends on the agent: the baseline gets the session-1 transcript (§8), and the spec agent gets what its own memory provides.
 - **Drift:** the judge also scores how well the simulator played the persona (`sim_fidelity`, §10). Conversations below 3/5 are flagged in the report and left out of averages and comparisons.
 
@@ -435,7 +435,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | `config.yaml` | Resolved config: model IDs, temperatures, `max_tokens`, prompt, rubric and persona-set versions, cap, git commit. Saved as `git` (commit, and whether the code had uncommitted changes), `selection` (agents, personas, label) and `config` |
 | `calls.jsonl` | One line per model call: role, requested and returned model ID, `system_fingerprint`, tokens, latency, retries, cost (`cost_usd`). A failed call gets a line with its latency and a short `error` (at most 200 characters, so no prompt text) instead |
 | `cost.json` | Calls (failed ones included, so they match `calls.jsonl`), tokens and spend by role, the cap, and run status (`running` while the run goes, then `complete` / `incomplete`). Rewritten atomically after every call |
-| `transcripts/<agent>/<persona>/run<k>.jsonl` | One line per message: role, text, turn, session, timestamp, tokens, latency, `meta`; plus a final `end` line with the conversation status (`complete` / `truncated`) and `ended_by` (`simulator`, `max_turns`, `cap`, `error`, or `stopped` when another conversation stopped the run) |
+| `transcripts/<agent>/<persona>/run<k>.jsonl` | One line per message: role, text, turn, session, timestamp, tokens, latency, `meta` (turn numbers restart each session; both sessions of a run share one file); plus a final `end` line with the conversation status (`complete` / `truncated`) and `ended_by` (`simulator`, `max_turns`, `cap`, `error`, or `stopped` when another conversation stopped the run) |
 | `judgements/<agent>/<persona>/run<k>.json` | Judge output (Appendix C) |
 | `metrics.csv` | One row per conversation: agent, persona, run, status, all code metrics and judge scores |
 | `report.md` | The scorecard (§15) |
@@ -516,7 +516,7 @@ The provider doesn't publish rate limits, so concurrency starts at 4 and is lowe
       judge.py  metrics.py  compare.py  validate.py  report.py  cli.py
       agents/  base.py  baseline.py
     personas/                p01_*.yaml … p14_*.yaml
-    prompts/                 baseline_v1.md  simulator_v1.md  judge_v1/{item,expected,fidelity}.md
+    prompts/                 baseline_v1.md (+ _earlier.md)  simulator_v1.md (+ _session_note.md)  judge_v1/{item,expected,fidelity}.md
     rubrics/                 v1.yaml
     tests/
     runs/                    (git-ignored)
@@ -606,10 +606,10 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 
 **Made (2026-10-11, v6, while building T2)**
 - **Fake at the provider layer:** one shared `LLMClient` does logging (and later the budget); tests swap only the provider call (§17).
-- **Ending a session:** no agent reply after `<<END>>`; text after the marker is dropped (§6).
+- **Ending a session:** no agent reply after `<<END>>`; text after the marker is dropped (§6). *Changed in v10: the agent now answers the last message.*
 - **Errors:** a conversation stopped by an error is `truncated` (`ended_by: error`) and the run stops with a clear message (§13).
 - **Run folder:** `config.yaml` layout, the `end` line, the label rule and the `_2` suffix (§14).
-- **Two-session personas:** rejected with a clear error until T3 adds session 2.
+- **Two-session personas:** rejected with a clear error until T3 adds session 2 (done in v10).
 
 **Made (2026-10-11, v7, while building T6)**
 - **Real client:** the `openai` SDK with its own 60 s timeout and at most 3 retries. A reply with no token usage is an error, because its cost can't be tracked (§4).
@@ -629,6 +629,13 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 **Made (2026-10-11, v9, while building T5)**
 - **`cost.json`:** calls, tokens and spend by role. A failed call counts as one call with no tokens or spend, so the totals match `calls.jsonl`. Status `running` until the run ends, then set on every exit path. Rewritten atomically after every call. Per §13 a run is `complete` only when every planned conversation finished and was judged, so until the judge arrives (T7) every run ends `incomplete` (§13, §14).
 - **Dry-run estimate:** for the selection given (`--agents`, `--personas`, `--runs`; 3 runs by default). Every session to `max_turns`, every message at `max_tokens`; text counted at 1 token per 3 characters plus 10 tokens per message for the chat format; session 2 adds the `between_sessions` text and a note. Every agent is estimated like the baseline (one call per turn, whole earlier session in session 2). Generous for English, but a tokenizer that splits more finely (other languages, code) can still exceed it. Judge calls arrive with T7. Zero prices are flagged (§13).
+
+**Made (2026-10-11, v10, while building T3)**
+- **Sessions:** a two-session persona plays both sessions in one persona run, on the same agent instance, with the same `user_id` (`<persona>/run<k>`). `start_session` is called with 1, then 2. Turn numbers restart each session; one `end` line closes the conversation (§7, §14).
+- **Simulator, session 2:** the session note text lives next to the prompt, as `prompts/simulator_v1_session_note.md`, so it is versioned with it; it is only read when a run has a two-session persona. The earlier transcript is written as `You:` and `Assistant:` lines. `between_sessions` gets a full stop only if it doesn't already end a sentence (§6, Appendix B).
+- **Baseline, session 2:** the system message is the frozen prompt, then the Appendix A heading on its own line and the earlier session as `User:` and `Assistant:` lines; then the new session as normal messages. That framing is `prompts/baseline_v1_earlier.md`, versioned with the baseline prompt (§8, Appendix A).
+- **The last message (operator's decision):** the agent answers the person's last message, the one carrying `<<END>>`. Before, it never reached the agent, so the baseline's session-2 memory missed it, and for p12 (C7) that message can hold the plan itself. No change to the §7 interface (§6, §8).
+- **Judging two sessions:** transcripts restart turn numbers each session; T7 numbers turns continuously across sessions for the judge (§10.1) and maps them back.
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.

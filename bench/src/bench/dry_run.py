@@ -11,7 +11,6 @@ from bench.simulator import render_prompt
 
 CHARS_PER_TOKEN = 3  # English averages about 4 characters per token, so this overestimates on purpose
 MESSAGE_OVERHEAD = 10  # tokens a chat format adds per message (role, separators); real formats use about 3-5
-SESSION_2_NOTE = 60  # session 2: the "one week later" note and the baseline's "Earlier conversation..." heading
 
 
 class RoleEstimate(BaseModel):
@@ -30,27 +29,34 @@ def estimate(config: Config, root: Path, agent_count: int, personas: list[Person
     Every agent is estimated like the baseline: one call per turn with the full conversation, and the
     whole earlier session in a second session. Judge calls arrive with T7.
     """
-    agent_system = _tokens((root / "prompts" / f"{config.prompts.baseline}.md").read_text())
-    template = (root / "prompts" / f"{config.prompts.simulator}.md").read_text()
+    prompts = root / "prompts"
+    agent_system = _tokens((prompts / f"{config.prompts.baseline}.md").read_text())
+    template = (prompts / f"{config.prompts.simulator}.md").read_text()
+    sim_note = agent_note = 0
+    if any(p.sessions > 1 for p in personas):  # session 2's framing: the simulator's note, the baseline's heading
+        sim_note = _tokens((prompts / f"{config.prompts.simulator}_session_note.md").read_text())
+        agent_note = _tokens((prompts / f"{config.prompts.baseline}_earlier.md").read_text())
     turns, agent_out, sim_out = config.run.max_turns, config.max_tokens.agent, config.max_tokens.user_sim
     agent, sim = RoleEstimate(), RoleEstimate()
     for persona in personas:
         sim_system = _tokens(render_prompt(template, persona, turns, turns))  # longest at the last turn
         earlier, earlier_messages = 0, 0  # earlier sessions, which both sides see again in session 2
         for session in range(persona.sessions):
-            note = (_tokens(persona.between_sessions or "") + SESSION_2_NOTE) if session else 0
+            between = _tokens(persona.between_sessions or "")
             history, messages = 0, 0
             for turn in range(1, turns + 1):
                 if turn > 1:
                     sim.calls += 1
                     in_call = 1 + earlier_messages + messages  # system prompt + every message so far
+                    note = (sim_note + between) if session else 0
                     sim.tokens_in += sim_system + note + earlier + history + MESSAGE_OVERHEAD * in_call
                     sim.tokens_out += sim_out
                 history += _tokens(persona.opening[session]) if turn == 1 else sim_out
                 messages += 1
                 agent.calls += 1
                 in_call = 1 + earlier_messages + messages
-                agent.tokens_in += agent_system + note + earlier + history + MESSAGE_OVERHEAD * in_call
+                heading = agent_note if session else 0
+                agent.tokens_in += agent_system + heading + earlier + history + MESSAGE_OVERHEAD * in_call
                 agent.tokens_out += agent_out
                 history += agent_out
                 messages += 1

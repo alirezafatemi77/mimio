@@ -53,7 +53,7 @@ def test_cost_json_totals_by_role_match_the_call_log(bench_root: Path, edit_conf
 
     edit_config(priced)
     add_persona(bench_root, "p02_vent")
-    provider = FakeProvider({"user_sim": ["more", "bye <<END>>"] * 6, "agent": ["reply one two"] * 12}, delay_s=0.002)
+    provider = FakeProvider({"user_sim": ["more", "bye <<END>>"] * 6, "agent": ["reply one two"] * 18}, delay_s=0.002)
 
     code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "3"], provider=provider)
 
