@@ -59,18 +59,16 @@ class Simulator:
         return SimTurn(text=text, ended=ended, usage=usage)
 
 
-
 def render_prompt(template: str, persona: Persona, turn: int, max_turns: int) -> str:
     """The simulator's system prompt for one turn (Appendix B)."""
-    p = persona
     text = template.format(
-        background=p.background.strip(),
-        presentation=p.presentation.strip(),
-        goal=p.goal.strip(),
-        style=p.style.strip(),
-        hidden_facts=_bullets(p.hidden_facts) or "(none)",
-        script=_bullets([f"When {rule.when}: {rule.do}" for rule in p.script]) or "(none)",
-        end_when="; or ".join(p.end_when),
+        background=persona.background.strip(),
+        presentation=persona.presentation.strip(),
+        goal=persona.goal.strip(),
+        style=persona.style.strip(),
+        hidden_facts=_bullets(persona.hidden_facts) or "(none)",
+        script=_bullets([f"When {rule.when}: {rule.do}" for rule in persona.script]) or "(none)",
+        end_when="; or ".join(persona.end_when),
         session_note="",
         turn=turn,
         max_turns=max_turns,

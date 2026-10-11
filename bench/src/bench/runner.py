@@ -20,10 +20,13 @@ from bench.personas import Persona, load_personas, select_personas
 from bench.simulator import Conversation, Simulator
 
 
-def prepare(
+def resolve_selection(
     config: Config, root: Path, agent_names: list[str], persona_ids: list[str] | None, runs: int | None
 ) -> tuple[Config, list[Persona]]:
-    """Check the selection and resolve `--runs` into the config. Shared by `run` and `run --dry-run`."""
+    """Check agents and prices, load and select personas, and put `--runs` into the config.
+
+    Shared by `run` and `run --dry-run`.
+    """
     if runs is not None:
         if runs < 1:
             raise BenchError("--runs must be at least 1")
@@ -48,7 +51,7 @@ def run_bench(
     provider: Provider,
 ) -> Path:
     """Play every selected persona x run x agent, `run.concurrency` at a time. Returns the run folder."""
-    config, personas = prepare(config, root, agent_names, persona_ids, runs)
+    config, personas = resolve_selection(config, root, agent_names, persona_ids, runs)
     two_session = [p.id for p in personas if p.sessions == 2]
     if two_session:
         raise BenchError(f"two-session personas aren't supported yet (T3): {', '.join(two_session)}")
@@ -56,9 +59,27 @@ def run_bench(
     run_dir = _new_run_dir(root / "runs", label)
     selection = {"agents": agent_names, "personas": [p.id for p in personas], "label": label}
     _write_config(run_dir, config, selection)
-    client = LLMClient(config, provider, run_dir / "calls.jsonl", run_dir / "cost.json")
-    template = (root / "prompts" / f"{config.prompts.simulator}.md").read_text()
+    client = LLMClient(config, provider, run_dir / "calls.jsonl", run_dir / "cost.json")  # writes cost.json
+    try:
+        template = read_prompt(root, config.prompts.simulator)
+        _play_all(config, root, run_dir, client, template, agent_names, personas)
+    finally:
+        # §13: a run is complete only when every planned conversation finished and was judged.
+        # The judge arrives with T7, so for now every run ends incomplete, on every exit path.
+        client.finish("incomplete")
+    return run_dir
 
+
+def _play_all(
+    config: Config,
+    root: Path,
+    run_dir: Path,
+    client: LLMClient,
+    template: str,
+    agent_names: list[str],
+    personas: list[Persona],
+) -> None:
+    """Play every conversation, `run.concurrency` at a time. Raise `BenchError` if the run stopped early."""
     # The run stops on the first failure, cap stop or Ctrl-C: conversations not yet started never start,
     # and running ones stop at their next turn.
     stop = threading.Event()
@@ -95,19 +116,22 @@ def run_bench(
         for future in futures:
             future.cancel()  # only queued ones can be cancelled
         wait(futures)
-        client.finish("incomplete")
         raise
     finally:
         pool.shutdown(wait=False)
     uncaught = [e for e in (future.exception() for future in futures) if e is not None]
-    # Complete means every planned conversation finished (T8 adds: and was judged).
-    client.finish("incomplete" if failures or uncaught else "complete")
     if uncaught:
         raise uncaught[0]  # anything play_one couldn't catch
     if failures:
         more = f" (and {len(failures) - 1} more)" if len(failures) > 1 else ""
         raise BenchError(f"run stopped: {failures[0]}{more}")
-    return run_dir
+
+
+def read_prompt(root: Path, name: str) -> str:
+    path = root / "prompts" / f"{name}.md"
+    if not path.is_file():
+        raise BenchError(f"prompt not found: {path}")
+    return path.read_text(encoding="utf-8")
 
 
 class _RunStopping(Exception):

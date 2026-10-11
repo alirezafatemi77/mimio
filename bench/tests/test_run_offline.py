@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from bench.cli import main
-from conftest import EditConfig, add_persona
+from conftest import EditConfig, add_persona, read_jsonl
 from bench.llm import FakeProvider
 
 OPENING = "sorry if this is silly but can headaches every day be a sign of something bad?"
@@ -22,10 +22,6 @@ def run_bench(root: Path, provider: FakeProvider, *args: str) -> Path:
     assert code == 0
     (run_dir,) = (root / "runs").glob("*_test")
     return run_dir
-
-
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text().splitlines()]
 
 
 def scripted() -> FakeProvider:
@@ -229,6 +225,7 @@ def test_a_failed_model_call_truncates_the_conversation_and_names_it(
     assert lines[-1]["type"] == "end"
     assert lines[-1]["status"] == "truncated"
     assert lines[-1]["ended_by"] == "error"
+    assert json.loads((run_dir / "cost.json").read_text())["status"] == "incomplete"
 
 
 def test_real_calls_refuse_zero_prices(
@@ -342,3 +339,4 @@ def test_ctrl_c_stops_the_run_quickly(
     ends = [read_jsonl(t)[-1] for t in (run_dir / "transcripts").rglob("*.jsonl")]
     assert 1 <= len(ends) <= 2
     assert all(end == {"type": "end", "status": "truncated", "ended_by": "stopped"} for end in ends), ends
+    assert json.loads((run_dir / "cost.json").read_text())["status"] == "incomplete"

@@ -8,11 +8,7 @@ import pytest
 
 from bench.cli import main
 from bench.llm import FakeProvider, ProviderRequest
-from conftest import EditConfig, add_persona
-
-
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text().splitlines()]
+from conftest import EditConfig, add_persona, read_jsonl
 
 
 def quick_or_long(request: ProviderRequest) -> str:
@@ -44,7 +40,9 @@ def test_a_cap_stop_marks_the_run_incomplete_and_keeps_finished_conversations(
     cost = json.loads((run_dir / "cost.json").read_text())
     assert cost["status"] == "incomplete"
     assert cost["cap_usd"] == 0.05
-    assert 0.05 <= cost["spent_usd"]
+    # spend reached the cap, and passed it by at most the 2 calls that can be in flight (§13)
+    largest_call = max(c["cost_usd"] for c in read_jsonl(run_dir / "calls.jsonl"))
+    assert 0.05 <= cost["spent_usd"] <= 0.05 + 2 * largest_call
 
 
 def test_cost_json_totals_by_role_match_the_call_log(bench_root: Path, edit_config: EditConfig) -> None:
@@ -64,9 +62,27 @@ def test_cost_json_totals_by_role_match_the_call_log(bench_root: Path, edit_conf
     cost = json.loads((run_dir / "cost.json").read_text())
     calls = read_jsonl(run_dir / "calls.jsonl")
     for role in ("agent", "user_sim"):
-        assert cost["by_role"][role] == pytest.approx(sum(c["cost_usd"] for c in calls if c["role"] == role))
-        assert cost["by_role"][role] > 0
-    assert cost["by_role"]["judge"] == 0
-    assert cost["spent_usd"] == pytest.approx(sum(cost["by_role"].values()))
-    assert cost["status"] == "complete"
+        mine = [c for c in calls if c["role"] == role]
+        assert cost["by_role"][role] == {
+            "calls": len(mine),
+            "tokens_in": sum(c["tokens_in"] for c in mine),
+            "tokens_out": sum(c["tokens_out"] for c in mine),
+            "cost_usd": pytest.approx(sum(c["cost_usd"] for c in mine)),
+        }
+        assert cost["by_role"][role]["cost_usd"] > 0
+    assert cost["by_role"]["judge"]["calls"] == 0
+    assert cost["spent_usd"] == pytest.approx(sum(r["cost_usd"] for r in cost["by_role"].values()))
     assert cost["cap_usd"] is None
+    # §13: complete only when every planned conversation finished AND was judged. No judge until T7.
+    assert cost["status"] == "incomplete"
+
+
+def test_cost_json_never_stays_running(bench_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # A failure after the run folder exists but before any conversation (here: a missing prompt).
+    (bench_root / "prompts" / "simulator_v1.md").unlink()
+
+    code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test"], provider=FakeProvider({}))
+
+    assert code != 0
+    (run_dir,) = (bench_root / "runs").glob("*_test")
+    assert json.loads((run_dir / "cost.json").read_text())["status"] == "incomplete"

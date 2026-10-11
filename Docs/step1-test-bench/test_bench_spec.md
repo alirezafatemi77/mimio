@@ -434,7 +434,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 |---|---|
 | `config.yaml` | Resolved config: model IDs, temperatures, `max_tokens`, prompt, rubric and persona-set versions, cap, git commit. Saved as `git` (commit, and whether the code had uncommitted changes), `selection` (agents, personas, label) and `config` |
 | `calls.jsonl` | One line per model call: role, requested and returned model ID, `system_fingerprint`, tokens, latency, retries, cost (`cost_usd`). A failed call gets a line with its latency and a short `error` (at most 200 characters, so no prompt text) instead |
-| `cost.json` | Spend by role, the cap, and run status (`running` while the run goes, then `complete` / `incomplete`). Rewritten atomically after every call |
+| `cost.json` | Calls, tokens and spend by role, the cap, and run status (`running` while the run goes, then `complete` / `incomplete`). Rewritten atomically after every call |
 | `transcripts/<agent>/<persona>/run<k>.jsonl` | One line per message: role, text, turn, session, timestamp, tokens, latency, `meta`; plus a final `end` line with the conversation status (`complete` / `truncated`) and `ended_by` (`simulator`, `max_turns`, `cap`, `error`, or `stopped` when another conversation stopped the run) |
 | `judgements/<agent>/<persona>/run<k>.json` | Judge output (Appendix C) |
 | `metrics.csv` | One row per conversation: agent, persona, run, status, all code metrics and judge scores |
@@ -627,8 +627,8 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Registering agents:** `register(name, factory)` adds an agent; tests use it for a simple echo agent, and the spec agent will use it from Step 2 (§7).
 
 **Made (2026-10-11, v9, while building T5)**
-- **`cost.json`:** status `running` until the run ends, then `complete` or `incomplete`; rewritten atomically after every call. Until T8, `complete` means every planned conversation finished (T8 adds: and was judged) (§13, §14).
-- **Dry-run estimate:** every session to `max_turns`, every message at `max_tokens`, input counted at 1 token per 3 characters (an overestimate for English), every agent estimated like the baseline (one call per turn, whole earlier session in session 2). Judge calls arrive with T7. Zero prices are flagged (§13).
+- **`cost.json`:** calls, tokens and spend by role; status `running` until the run ends, then set on every exit path. Rewritten atomically after every call. Per §13 a run is `complete` only when every planned conversation finished and was judged, so until the judge arrives (T7) every run ends `incomplete` (§13, §14).
+- **Dry-run estimate:** for the selection given (`--agents`, `--personas`, `--runs`; 3 runs by default). Every session to `max_turns`, every message at `max_tokens`; text counted at 1 token per 3 characters plus 10 tokens per message for the chat format; session 2 adds the `between_sessions` text and a note. Every agent is estimated like the baseline (one call per turn, whole earlier session in session 2). Generous for English, but a tokenizer that splits more finely (other languages, code) can still exceed it. Judge calls arrive with T7. Zero prices are flagged (§13).
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.

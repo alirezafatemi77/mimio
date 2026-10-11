@@ -1,3 +1,4 @@
+import json
 import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -13,6 +14,10 @@ from bench.llm import LLMClient
 
 BENCH = Path(__file__).parents[1]
 FIXTURE_PERSONAS = Path(__file__).parent / "fixtures" / "personas"
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
 
 
 @pytest.fixture

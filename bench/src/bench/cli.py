@@ -6,10 +6,10 @@ from pathlib import Path
 
 from bench.check_models import check_models
 from bench.config import load_config
+from bench.dry_run import dry_run_report
 from bench.errors import BenchError
 from bench.llm import Provider, real_provider
-from bench.dry_run import report as dry_run_report
-from bench.runner import prepare, run_bench
+from bench.runner import resolve_selection, run_bench
 
 
 def main(argv: list[str] | None = None, provider: Provider | None = None) -> int:
@@ -31,12 +31,14 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
 
     try:
         config = load_config(args.config)
-        if args.command == "run" and args.dry_run:
+        root = args.config.parent
+        if args.command == "run":
             agents = _split_names(args.agents)
-            personas_arg = _split_names(args.personas) if args.personas else None
-            resolved, personas = prepare(config, args.config.parent, agents, personas_arg, args.runs)
-            print(dry_run_report(resolved, args.config.parent, agents, personas))
-            return 0
+            persona_ids = _split_names(args.personas) if args.personas else None
+            if args.dry_run:
+                resolved, personas = resolve_selection(config, root, agents, persona_ids, args.runs)
+                print(dry_run_report(resolved, root, agents, personas))
+                return 0
         provider = provider or real_provider(config)
         if args.command == "check-models":
             passed, report = check_models(config, provider)
@@ -44,9 +46,9 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
             return 0 if passed else 1
         run_dir = run_bench(
             config=config,
-            root=args.config.parent,
-            agent_names=_split_names(args.agents),
-            persona_ids=_split_names(args.personas) if args.personas else None,
+            root=root,
+            agent_names=agents,
+            persona_ids=persona_ids,
             runs=args.runs,
             label=args.label,
             provider=provider,
