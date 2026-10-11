@@ -1,5 +1,6 @@
-"""Question detection: one shared function for the bench's metrics and the agent's question counters (§10.3).
+"""Question detection: one shared rule for the bench's metrics and the agent's question counters (§10.3).
 
+`question_count` counts the sentences that end in a question mark; `has_question` is that count above 0.
 No bench imports, so the Step 2 agent can use this module unchanged and both count questions the same way.
 Known limits: a rhetorical question counts as a question, and a request without "?" ("tell me more about
 ...") does not.
@@ -7,19 +8,16 @@ Known limits: a rhetorical question counts as a question, and a request without 
 
 import re
 
-# a sentence ends at ".", "!" or "?" followed by whitespace, or at a line break
-_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+|\n+")
-_CLOSERS = "\"')]}*_ "
+# A question ends at "?" (or full-width "？" or Arabic "؟"), possibly with more . ! ? … after it, then any
+# formatting that closes around it (** _ ~ ) ]), then whitespace, the end of the text, or a symbol such as
+# an emoji. A closing quote right after it means a quoted question, someone else's, which doesn't count;
+# a letter right after it (as in a URL's "?id=1") means it doesn't end a sentence.
+_QUESTION_END = re.compile(r"[?？؟][?？؟!.…]*[*_~)\]]*(?=\s|$|[^\w\"'“”‘’«»])")
 
 
 def question_count(text: str) -> int:
-    """How many sentences end in a question mark ("?", "?!", "??" ... count; closing quotes are ignored)."""
-    count = 0
-    for sentence in _SENTENCE_BREAK.split(text):
-        ending = re.search(r"[.!?]+$", sentence.strip().rstrip(_CLOSERS))
-        if ending and "?" in ending.group():
-            count += 1
-    return count
+    """How many sentences in `text` end in a question mark."""
+    return len(_QUESTION_END.findall(text))
 
 
 def has_question(text: str) -> bool:

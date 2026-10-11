@@ -12,11 +12,11 @@ from bench.agents.base import Agent, Usage
 from bench.config import Config
 from bench.errors import BenchError, exception_text
 from bench.files import read_prompt
-from bench.judge import Judge, load_judge_prompts
+from bench.judge import Judge, judge_factory
 from bench.llm import BudgetExhausted, LLMClient, Provider
 from bench.parallel import raise_if_failed, run_in_parallel
 from bench.personas import Persona, load_personas, select_personas
-from bench.rubric import load_rubric, rubric_path
+from bench.rubric import rubric_path
 from bench.metrics import write_metrics_after
 from bench.run_folder import RunFolder, RunRecord, Slot
 from bench.simulator import Conversation, Simulator
@@ -62,12 +62,7 @@ def run_bench(
     client = LLMClient(config, provider, folder.calls_log, folder.cost_file)  # writes cost.json
     finished = False
     try:
-        rubric = load_rubric(rubric_path(root, config.rubric))
-        judge_prompts = load_judge_prompts(root, config.prompts.judge)
-
-        def judge_for(conversation: LLMClient) -> Judge:
-            return Judge(conversation, rubric, judge_prompts, record.judgement_stamp())
-
+        judge_for = judge_factory(root, config.rubric, config.prompts.judge, record.judgement_stamp())
         prompts = SimulatorPrompts(
             template=read_prompt(root, config.prompts.simulator),
             note_template=(

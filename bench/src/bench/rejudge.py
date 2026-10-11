@@ -8,11 +8,11 @@ own record of it (`recover_spent`), under the run's cap.
 
 import threading
 
-from bench.judge import Judge, load_judge_prompts
+from bench.judge import judge_factory
 from bench.llm import LLMClient, Provider, recover_spent
 from bench.metrics import write_metrics_after
 from bench.parallel import raise_if_failed, run_in_parallel
-from bench.rubric import load_rubric, rubric_path
+from bench.rubric import rubric_path
 from bench.run_folder import RunFolder, RunRecord, RunSummary, Slot
 
 def judge_run(folder: RunFolder, record: RunRecord, provider: Provider) -> RunSummary:
@@ -25,8 +25,7 @@ def judge_run(folder: RunFolder, record: RunRecord, provider: Provider) -> RunSu
     failures: list[str] = []
     finished = False
     try:
-        rubric = load_rubric(rubric_path(root, config.rubric))
-        judge_prompts = load_judge_prompts(root, config.prompts.judge)
+        judge_for = judge_factory(root, config.rubric, config.prompts.judge, record.judgement_stamp())
         todo = [
             slot
             for slot in record.planned()
@@ -36,8 +35,9 @@ def judge_run(folder: RunFolder, record: RunRecord, provider: Provider) -> RunSu
 
         def judge_one(slot: Slot) -> None:
             client.check_budget()
-            judge = Judge(client.for_conversation(slot.id), rubric, judge_prompts, record.judgement_stamp())
-            judge.judge(personas[slot.persona], folder.transcript(slot), folder.judgement(slot), stop)
+            judge_for(client.for_conversation(slot.id)).judge(
+                personas[slot.persona], folder.transcript(slot), folder.judgement(slot), stop
+            )
 
         failures = run_in_parallel(todo, judge_one, lambda slot: slot.id, config.run.concurrency, stop)
         finished = not failures

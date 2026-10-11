@@ -13,11 +13,11 @@ from typing import Any, NamedTuple, TypeVar
 
 from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError
 
-from bench.files import read_prompt, write_atomic
+from bench.files import read_jsonl, read_prompt, write_atomic
 from bench.llm import LLMClient, Message
 from bench.parallel import Stopped
 from bench.personas import Persona
-from bench.rubric import Rubric
+from bench.rubric import Rubric, load_rubric, rubric_path
 
 RETRY = "That reply could not be used: {error}. Reply again with the JSON object only."
 ERROR_LIMIT = 300  # characters of the parse error sent back with the retry
@@ -59,6 +59,15 @@ def persona_text(persona: Persona) -> str:
         parts.append(f"between_sessions: {p.between_sessions.strip()}")
     parts.append("expected:" + "".join(f"\n- {line}" for line in p.expected))
     return "\n".join(parts)
+
+
+def judge_factory(
+    root: Path, rubric_version: str, prompts_version: str, stamp: dict[str, Any]
+) -> Callable[[LLMClient], "Judge"]:
+    """Load the rubric and judge prompts once; build a `Judge` per conversation on its tagged client."""
+    rubric = load_rubric(rubric_path(root, rubric_version))
+    prompts = load_judge_prompts(root, prompts_version)
+    return lambda client: Judge(client, rubric, prompts, stamp)
 
 
 class _ItemReply(BaseModel):
@@ -105,7 +114,7 @@ class Judge:
         Checks `stop` before every call: if the run is stopping, raises `Stopped` and writes nothing.
         The judgement records the rubric, judge prompts and judging round it was made under.
         """
-        messages = [m for m in _read_jsonl(transcript) if m["type"] == "message"]
+        messages = [m for m in read_jsonl(transcript) if m.get("type") == "message"]
         numbered, sessions, last_turn = _numbered(messages)
         conversation = _Conversation({"persona": persona_text(persona), "transcript": numbered}, last_turn, stop)
 
@@ -240,7 +249,3 @@ def _check_turns(turns: list[int], last_turn: int) -> None:
 
 def _normal(text: str) -> str:
     return " ".join(text.lower().split()).rstrip(".")
-
-
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]

@@ -14,28 +14,38 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from bench.config import ROLES
-from bench.files import write_atomic
+from pydantic import ValidationError
+
+from bench.config import Role
+from bench.files import read_jsonl, write_atomic
+from bench.llm import LoggedCall, sum_by_role
 from bench.questions import question_count
 from bench.rubric import load_rubric
 from bench.run_folder import RunFolder, RunRecord, Slot
 
+CONVERSATION_ROLES: tuple[Role, ...] = ("agent", "user_sim", "judge")  # the roles a conversation calls
 CODE_COLUMNS = [
-    "status", "ended_by", "judged", "user_turns", "agent_replies",
+    "status", "ended_by", "judgement_state", "user_turns", "agent_replies",
     "question_rate", "multi_question_rate", "max_consecutive_q",
     "reply_words_median", "reply_words_p90", "latency_ms_median", "latency_ms_p95",
-    *[f"{role}_{field}" for role in ("agent", "user_sim", "judge") for field in ("tokens_in", "tokens_out", "cost_usd")],
+    *[f"{role}_{field}" for role in CONVERSATION_ROLES for field in ("tokens_in", "tokens_out", "cost_usd")],
     "failed_calls", "retries", "missing_scores",
 ]
 
 
 def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> dict[str, Any]:
-    """Every metric for one planned conversation. Scores only from a current judgement; else None."""
-    metrics: dict[str, Any] = {"status": folder.conversation_status(slot), "judged": folder.judgement_state(slot, record)}
+    """Every metric for one planned conversation. Judge scores only from a current judgement; else None.
+
+    In a two-session run, `user_turns` counts both sessions and `ended_by` is how the last one ended.
+    Judge tokens and cost include every judging round (the real spend). `retries` are the provider's;
+    a judge parse retry shows as one more judge call.
+    """
+    state = folder.judgement_state(slot, record)
+    metrics: dict[str, Any] = {"status": folder.conversation_status(slot), "judgement_state": state}
     if metrics["status"] == "not_started":
         return metrics | {"sim_fidelity": None, "expected_met": None, "expected_total": None}
 
-    lines = _jsonl(folder.transcript(slot))
+    lines = read_jsonl(folder.transcript(slot))
     messages = [m for m in lines if m.get("type") == "message"]
     replies = [m for m in messages if m["role"] == "agent"]
     questions = [question_count(m["text"]) for m in replies]
@@ -55,30 +65,32 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
         "latency_ms_p95": _nearest_rank(latencies, 0.95),
     }
 
-    calls = [c for c in _jsonl(folder.calls_log) if c.get("conversation") == slot.id]
-    for role in ROLES:
-        if role == "validation_judge":
-            continue
-        mine = [c for c in calls if c["role"] == role and "error" not in c]
-        metrics[f"{role}_tokens_in"] = sum(c["tokens_in"] for c in mine)
-        metrics[f"{role}_tokens_out"] = sum(c["tokens_out"] for c in mine)
-        metrics[f"{role}_cost_usd"] = round(sum(c["cost_usd"] for c in mine), 10)
-    metrics["failed_calls"] = sum("error" in c for c in calls)
-    metrics["retries"] = sum(c.get("retries", 0) for c in calls)
+    calls = [call for call in _logged_calls(folder) if call.conversation == slot.id]
+    spend = sum_by_role(calls)
+    for role in CONVERSATION_ROLES:
+        metrics[f"{role}_tokens_in"] = spend[role].tokens_in
+        metrics[f"{role}_tokens_out"] = spend[role].tokens_out
+        metrics[f"{role}_cost_usd"] = round(spend[role].cost_usd, 10)
+    metrics["failed_calls"] = sum(call.error is not None for call in calls)
+    metrics["retries"] = sum(call.retries for call in calls)
 
-    judgement = _json(folder.judgement(slot)) if metrics["judged"] != "none" else {}
+    # scores, and the count of missing ones, only from a current judgement (a stale one is outdated)
+    judgement = _json(folder.judgement(slot)) if state == "current" else {}
     items = judgement.get("items", [])
     expected = judgement.get("expected", [])
     fidelity = judgement.get("sim_fidelity", {})
-    metrics["missing_scores"] = (
-        sum(bool(i.get("missing")) for i in items) + bool(fidelity.get("missing")) + any(e.get("missing") for e in expected)
-    ) if judgement else None
-    current = metrics["judged"] == "current"  # a stale judgement's scores are outdated: left blank
-    for item in items if current else []:
+    expected_missing = any(e.get("missing") for e in expected)
+    for item in items:
         metrics[item["id"]] = item["score"]
-    metrics["sim_fidelity"] = fidelity.get("score") if current else None
-    metrics["expected_met"] = sum(e.get("met") is True for e in expected) if current else None
-    metrics["expected_total"] = len(expected) if current else None
+    metrics["sim_fidelity"] = fidelity.get("score")
+    # missing is never zero (Appendix C): a failed expected-lines result leaves both counts blank
+    metrics["expected_met"] = None if expected_missing or not expected else sum(e["met"] is True for e in expected)
+    metrics["expected_total"] = None if expected_missing or not expected else len(expected)
+    metrics["missing_scores"] = (
+        sum(bool(i.get("missing")) for i in items) + bool(fidelity.get("missing")) + expected_missing
+        if judgement
+        else None
+    )
     return metrics
 
 
@@ -134,16 +146,14 @@ def _nearest_rank(values: list[int], q: float) -> int | None:
     return ordered[max(math.ceil(q * len(ordered)) - 1, 0)]
 
 
-def _jsonl(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
-    rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+def _logged_calls(folder: RunFolder) -> list[LoggedCall]:
+    calls = []
+    for record in read_jsonl(folder.calls_log):
         try:
-            rows.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue  # a half-written last line after a crash
-    return rows
+            calls.append(LoggedCall.model_validate(record))
+        except ValidationError:
+            continue  # not a call line this version understands; spend recovery is the strict reader
+    return calls
 
 
 def _json(path: Path) -> dict[str, Any]:

@@ -24,6 +24,17 @@ from bench.questions import has_question, question_count
         # known limits (§10.3): a rhetorical question counts, a request without "?" doesn't
         ("Isn't it strange how worry loops? It often does.", 1),
         ("Tell me more about that.", 0),
+        # common in model replies
+        ("**Would you like to try it?** It takes two minutes.", 1),
+        ("(Would you like to try it?) It takes two minutes.", 1),
+        ("Want to try it?🙂 It takes two minutes.", 1),
+        ("- What helps?\n- What makes it worse?", 2),
+        ("你今天感觉怎么样？", 1),
+        ("كيف حالك؟", 1),
+        # a quoted question is someone else's, with straight or curly quotes alike
+        ("You asked “why me?” earlier.", 0),
+        ('I wonder "what helps?" most.', 0),
+        ("See https://example.com/page?id=1 for more.", 0),
     ],
 )
 def test_question_count_on_fixed_examples(text: str, count: int) -> None:

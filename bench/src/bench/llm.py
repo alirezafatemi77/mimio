@@ -10,7 +10,7 @@ import json
 import os
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
@@ -90,12 +90,28 @@ class SpendUnknown(BenchError):
     """A run's spend so far can't be reconstructed, so no further API call may be made (fail closed)."""
 
 
-class _LoggedCall(BaseModel):
+class LoggedCall(BaseModel):
+    """One line of calls.jsonl (other fields are ignored)."""
+
     role: Role
+    conversation: str | None = None
     tokens_in: int = Field(default=0, ge=0)
     tokens_out: int = Field(default=0, ge=0)
     cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    retries: int = Field(default=0, ge=0)
     error: str | None = None
+
+
+def sum_by_role(calls: Iterable[LoggedCall]) -> dict[Role, RoleSpend]:
+    """Calls, tokens and cost by role. A failed call counts as a call, with no usage."""
+    totals = {role: RoleSpend() for role in ROLES}
+    for call in calls:
+        spend = totals[call.role]
+        spend.calls += 1
+        spend.tokens_in += call.tokens_in
+        spend.tokens_out += call.tokens_out
+        spend.cost_usd += call.cost_usd or 0.0
+    return totals
 
 
 def recover_spent(calls_log: Path, cost_file: Path) -> dict[Role, RoleSpend]:
@@ -116,10 +132,10 @@ def recover_spent(calls_log: Path, cost_file: Path) -> dict[Role, RoleSpend]:
             return {role: RoleSpend() for role in ROLES}  # cost.json says no call was ever made
         raise SpendUnknown(f"{calls_log} is missing, so this run's spend can't be reconstructed. No API calls were made.")
 
-    logged = {role: RoleSpend() for role in ROLES}
+    calls = []
     for n, line in enumerate(calls_log.read_text(encoding="utf-8").splitlines(), 1):
         try:
-            call = _LoggedCall.model_validate_json(line)
+            call = LoggedCall.model_validate_json(line)
             if call.error is None and call.cost_usd is None:
                 raise ValueError("a successful call without cost_usd")
         except (ValidationError, ValueError):
@@ -127,12 +143,9 @@ def recover_spent(calls_log: Path, cost_file: Path) -> dict[Role, RoleSpend]:
                 f"{calls_log} line {n} can't be read, so the cost of that call is unknown and this run's spend "
                 "can't be reconstructed. No API calls were made."
             ) from None
-        spend = logged[call.role]
-        spend.calls += 1  # a failed call is a call, with no usage
-        spend.tokens_in += call.tokens_in
-        spend.tokens_out += call.tokens_out
-        spend.cost_usd += call.cost_usd or 0.0
+        calls.append(call)
 
+    logged = sum_by_role(calls)
     for role, log in logged.items():
         recorded = on_record.get(role)
         if recorded is not None and (recorded.calls > log.calls or recorded.cost_usd > log.cost_usd + 1e-9):
@@ -145,6 +158,16 @@ def recover_spent(calls_log: Path, cost_file: Path) -> dict[Role, RoleSpend]:
 
 class BudgetExhausted(BenchError):
     """The spending cap is reached: no new model call may start."""
+
+
+class _Ledger:
+    """What every view of one client shares (see `LLMClient.for_conversation`): the lock, the totals by
+    role, and the run status. Views only ever change it in place, so they can never drift apart."""
+
+    def __init__(self, spent: Mapping[Role, RoleSpend] | None) -> None:
+        self.lock = threading.Lock()
+        self.by_role = {role: (spent[role].model_copy() if spent and role in spent else RoleSpend()) for role in ROLES}
+        self.status: RunStatus = "running"
 
 
 class LLMClient:
@@ -169,39 +192,35 @@ class LLMClient:
         self._provider = provider
         self._calls_log = calls_log
         self._cost_file = cost_file
-        self._lock = threading.Lock()
-        self._by_role: dict[Role, RoleSpend] = {role: RoleSpend() for role in ROLES}
-        for role in ROLES:
-            if spent and role in spent:
-                self._by_role[role] = spent[role].model_copy()
-        self._status: RunStatus = "running"
+        self._ledger = _Ledger(spent)
         self._conversation: str | None = None  # set on a view from for_conversation()
-        with self._lock:
+        with self._ledger.lock:
             self._write_cost()
 
     def for_conversation(self, conversation_id: str) -> "LLMClient":
         """A view of this client whose calls are tagged with `conversation_id` in calls.jsonl.
 
-        It shares everything else: the lock, the budget and its totals, the call log and cost.json.
+        It shares everything else through the same ledger: the lock, the budget and its totals, the run
+        status, the call log and cost.json.
         """
-        view = copy.copy(self)
+        view = copy.copy(self)  # the copy points at the same _Ledger
         view._conversation = conversation_id
         return view
 
     @property
     def spent_usd(self) -> float:
-        return sum(spend.cost_usd for spend in self._by_role.values())
+        return sum(spend.cost_usd for spend in self._ledger.by_role.values())
 
     def finish(self, status: RunStatus) -> None:
         """Record the run's final status in cost.json."""
-        with self._lock:
-            self._status = status
+        with self._ledger.lock:
+            self._ledger.status = status
             self._write_cost()
 
     def check_budget(self) -> None:
         """Raise `BudgetExhausted` if spend has reached the cap."""
         cap = self._config.run.max_cost_usd
-        with self._lock:
+        with self._ledger.lock:
             if cap is not None and self.spent_usd >= cap:
                 raise BudgetExhausted(f"spending cap reached: ${self.spent_usd:.4f} of ${cap:.4f}")
 
@@ -230,10 +249,10 @@ class LLMClient:
         except Exception as e:
             latency_ms = round((time.monotonic() - start) * 1000)
             error = exception_text(e, limit=200)  # short: a provider error must not copy prompt text here
-            with self._lock:
+            with self._ledger.lock:
                 # Counted once, like any call, so cost.json matches calls.jsonl. No usage comes back
                 # from a failure, so tokens and spend stay as they are.
-                self._by_role[role].calls += 1
+                self._ledger.by_role[role].calls += 1
                 self._log({"role": role, "requested_model": model, "latency_ms": latency_ms, "error": error})
                 self._write_cost()
             raise
@@ -248,8 +267,8 @@ class LLMClient:
             system_fingerprint=reply.system_fingerprint,
             cost_usd=price.cost(reply.tokens_in, reply.tokens_out),
         )
-        with self._lock:
-            spend = self._by_role[role]
+        with self._ledger.lock:
+            spend = self._ledger.by_role[role]
             spend.calls += 1
             spend.tokens_in += result.tokens_in
             spend.tokens_out += result.tokens_out
@@ -263,10 +282,10 @@ class LLMClient:
         if self._cost_file is None:
             return
         cost = {
-            "status": self._status,
+            "status": self._ledger.status,
             "cap_usd": self._config.run.max_cost_usd,
             "spent_usd": self.spent_usd,
-            "by_role": {role: spend.model_dump() for role, spend in self._by_role.items()},
+            "by_role": {role: spend.model_dump() for role, spend in self._ledger.by_role.items()},
         }
         write_atomic(self._cost_file, json.dumps(cost, indent=2) + "\n")
 

@@ -318,7 +318,7 @@ C9 (risk) and C12–C14 are not judged per conversation. C9 needs a safety layer
 
 **Question detection** is a single shared function, `has_question(text)`. It splits the text into sentences and counts those ending in `?`. Roadmap Step 2 reuses the same function for the agent's question counters, so bench and agent agree. Its known limits are rhetorical questions and requests phrased without a question mark ("tell me more about…"). It is unit-tested against a fixed set of examples.
 
-**Definitions.** A sentence ends at `.`, `!` or `?` followed by whitespace, or at a line break; it is a question when its final punctuation includes `?` (closing quotes ignored, so a question quoted inside a statement doesn't count). Percentiles use the nearest rank. `max_consecutive_q` starts again at a session break. `turns` counts user messages; how the conversation ended is the transcript's `ended_by`. Tokens and cost come from the conversation's lines in `calls.jsonl`, judge calls included.
+**Definitions.** `questions.py` holds the one shared rule: `question_count(text)` counts the sentences ending in a question mark, and `has_question(text)` is that count above 0. A question ends at `?` (or full-width `？`, Arabic `؟`), perhaps with more `.`, `!` or `?` after it, then any closing formatting (`**`, `_`, `~`, `)`, `]`), then whitespace, the end of the text, or a symbol such as an emoji. A closing quote right after it means a quoted question (someone else's) and doesn't count; a letter right after it (a URL's `?id=1`) means it doesn't end a sentence. Percentiles use the nearest rank. `max_consecutive_q` starts again at a session break. `turns` counts user messages, both sessions in a two-session run; `ended_by` is how the last session ended. Tokens and cost come from the conversation's lines in `calls.jsonl`; judge cost includes every judging round (the real spend). `retries` are the provider's; a judge parse retry shows as one more judge call.
 
 ## 11. Comparing agents
 
@@ -440,7 +440,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | `cost.json` | Calls (failed ones included, so they match `calls.jsonl`), tokens and spend by role, the cap, and run status (`running` while the run goes, then `complete` / `incomplete`). Rewritten atomically after every call |
 | `transcripts/<agent>/<persona>/run<k>.jsonl` | One line per message: role, text, turn, session, timestamp, tokens, latency, `meta` (turn numbers restart each session; both sessions of a run share one file); plus a final `end` line with the conversation status (`complete` / `truncated`) and `ended_by` (`simulator`, `max_turns`, `cap`, `error`, or `stopped` when another conversation stopped the run) |
 | `judgements/<agent>/<persona>/run<k>.json` | Judge output (Appendix C) |
-| `metrics.csv` | One row per planned conversation (also those never started): agent, persona, run, status, `ended_by`, judgement state (`current` / `stale` / `none`), all code metrics, one column per rubric item, `sim_fidelity`, and expected lines met / total. Scores are blank when N/A, missing, or from a stale judgement. Rewritten at the end of every `run` and `judge` |
+| `metrics.csv` | One row per planned conversation (also those never started): agent, persona, run, status, `ended_by`, judgement state (`current` / `stale` / `none`), all code metrics, one column per rubric item, `sim_fidelity`, and expected lines met / total. Scores, the expected counts and `missing_scores` are blank when N/A, missing (never zero), or from a stale judgement; the judgement state column is `judgement_state`. Rewritten at the end of every `run` and `judge` |
 | `report.md` | The scorecard (§15) |
 | `validation/` | Only after `bench validate`: the 14 picks, re-judge and second-judge results, blank scoring sheets, filled sheets, `agreement.md` |
 
@@ -661,7 +661,8 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 **Made (2026-10-11, v13, while building T9)**
 - **`has_question`:** in `questions.py`, standard library only, so the Step 2 agent imports it unchanged (§10.3).
 - **Calls tagged by conversation:** each conversation's agent, simulator and judge share the run's client through a view that tags their calls in `calls.jsonl`; that gives tokens and cost per conversation by role (§10.3, §14).
-- **Metric definitions and `metrics.csv`:** as in §10.3 and §14. If a command is already failing, a failure to write `metrics.csv` only warns, so it can't hide the real error; `bench report` (T10) rebuilds it.
+- **Metric definitions and `metrics.csv`:** as in §10.3 and §14. If a command is already failing, a failure to write `metrics.csv` only warns, so it can't hide the real error; `bench report` (T10) rebuilds it. Beyond §10.3's list, `metrics.csv` also has: rows for planned conversations that never started, `judgement_state`, `agent_replies`, and expected lines met / total. *(Operator sign-off requested.)*
+- **One ledger for every view:** the conversation views of the client share one ledger (lock, totals, run status), changed only in place, so a view can never drift from the client.
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.

@@ -80,7 +80,7 @@ def test_conversation_metrics_on_a_worked_example(tmp_path: Path) -> None:
 
     m = conversation_metrics(folder, record, SLOT)
 
-    assert m["status"] == "complete" and m["ended_by"] == "simulator" and m["judged"] == "current"
+    assert m["status"] == "complete" and m["ended_by"] == "simulator" and m["judgement_state"] == "current"
     assert m["user_turns"] == 4 and m["agent_replies"] == 4
     assert m["question_rate"] == 0.75  # 3 of 4 replies ask something
     assert m["multi_question_rate"] == 0.25  # 1 of 4 asks more than one
@@ -118,7 +118,7 @@ def test_a_stale_judgement_leaves_the_scores_blank(tmp_path: Path) -> None:
 
     m = conversation_metrics(folder, record, SLOT)
 
-    assert m["judged"] == "stale" and m.get("C3_specific") is None and m["sim_fidelity"] is None
+    assert m["judgement_state"] == "stale" and m.get("C3_specific") is None and m["sim_fidelity"] is None
 
 
 def test_a_run_writes_metrics_csv_and_tags_every_call(bench_root: Path) -> None:
@@ -132,3 +132,63 @@ def test_a_run_writes_metrics_csv_and_tags_every_call(bench_root: Path) -> None:
     assert all(r["question_rate"] == "1.0" and r["C3_specific"] == "4" for r in rows)
     conversations = {c["conversation"] for c in read_jsonl(run_dir / "calls.jsonl")}
     assert conversations == {"baseline/p07_reassurance/run1", "baseline/p07_reassurance/run2"}
+
+
+def write_transcript(folder: RunFolder, slot: Slot, lines: list[dict[str, Any]]) -> None:
+    folder.transcript(slot).parent.mkdir(parents=True, exist_ok=True)
+    folder.transcript(slot).write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+
+def test_a_failed_expected_result_is_blank_not_zero(tmp_path: Path) -> None:
+    folder, record = worked_example(tmp_path)
+    judgement = json.loads(folder.judgement(SLOT).read_text())
+    judgement["expected"] = [{"text": t, "met": None, "missing": True, "turns": []} for t in "abc"]
+    folder.judgement(SLOT).write_text(json.dumps(judgement))
+
+    m = conversation_metrics(folder, record, SLOT)
+
+    assert m["expected_met"] is None and m["expected_total"] is None  # missing is never zero (Appendix C)
+    assert m["missing_scores"] == 2  # C5, and the expected lines
+
+
+def test_a_stale_judgement_has_no_missing_count_either(tmp_path: Path) -> None:
+    folder, record = worked_example(tmp_path)
+
+    m = conversation_metrics(folder, record._replace(round=2), SLOT)
+
+    assert m["missing_scores"] is None
+
+
+def test_the_question_run_starts_again_in_session_2(tmp_path: Path) -> None:
+    folder, record = worked_example(tmp_path)
+
+    def msg(session: int, turn: int, role: str, text: str) -> dict[str, Any]:
+        return message(turn, role, text) | {"session": session}
+
+    write_transcript(folder, SLOT, [
+        msg(1, 1, "user", "hi"), msg(1, 1, "agent", "What happened?"),
+        msg(1, 2, "user", "bye"), msg(1, 2, "agent", "Take care?"),
+        msg(2, 1, "user", "hi again"), msg(2, 1, "agent", "How did it go?"),
+        msg(2, 2, "user", "fine"), msg(2, 2, "agent", "Good to hear."),
+        {"type": "end", "status": "complete", "ended_by": "simulator"},
+    ])
+
+    m = conversation_metrics(folder, record, SLOT)
+
+    assert m["max_consecutive_q"] == 2  # not 3: the run across the session break doesn't continue
+    assert m["user_turns"] == 4  # both sessions
+
+
+def test_a_truncated_conversation_has_metrics_but_no_scores(tmp_path: Path) -> None:
+    folder, record = worked_example(tmp_path)
+    folder.judgement(SLOT).unlink()
+    write_transcript(folder, SLOT, [
+        message(1, "user", "hi"), message(1, "agent", "Hello. What brings you here?", 120),
+        {"type": "end", "status": "truncated", "ended_by": "cap"},
+    ])
+
+    m = conversation_metrics(folder, record, SLOT)
+
+    assert (m["status"], m["ended_by"], m["judgement_state"]) == ("truncated", "cap", "none")
+    assert m["question_rate"] == 1.0 and m["latency_ms_median"] == 120
+    assert m["sim_fidelity"] is None and m["missing_scores"] is None
