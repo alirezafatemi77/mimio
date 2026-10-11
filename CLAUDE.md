@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Research prototype of an **anxiety-support conversational agent**, evaluated on **simulated users only**. There is no safety layer (no Risk Sentinel, no crisis handling), so nothing in this repo may be connected to real people.
 
-The repo is **pre-code**: it holds only design docs in `Docs/`. The bench records the git commit in each run's `config.yaml`, and `runs/` must be git-ignored.
+The repo is in **early implementation**. Design docs are in `Docs/`. The Step 1 test bench is being built in `bench/`, ticket by ticket: GitHub issue #1 and its sub-issues. The bench records the git commit in each run's `config.yaml`, and `runs/` must be git-ignored.
 
 ## Documents and how they relate
 
@@ -23,11 +23,19 @@ Conventions when editing docs:
 - **Open items are decided at the start of the step that needs them, never filled in silently.** Don't invent values for open items (model IDs, prices, `max_cost_usd`, fallback reply text, retention days, the definition of `q`, etc.). Ask instead.
 - Match the existing style: short plain sentences, tables, cross-references by `§`, `#` and `C`.
 
-## Step 1: test bench (planned, not built yet)
+## Step 1: test bench (in progress)
 
-Stack (decided): Python ≥ 3.11, the plain `openai` SDK with `base_url` set to Cheaper Inference (`https://api.cheaperinference.com/v1`, key in `CHEAPERINFERENCE_API_KEY`), pydantic, pyyaml, pytest. **No agent framework.** Planned layout is in bench spec §16 (`bench/src/bench/…`, `personas/`, `prompts/`, `rubrics/`, `tests/`, `runs/`).
+Stack (decided): Python ≥ 3.11, the plain `openai` SDK with `base_url` set to Cheaper Inference (`https://api.cheaperinference.com/v1`, key in `CHEAPERINFERENCE_API_KEY`), pydantic, pyyaml, pytest. `mypy` (strict) is a dev-only tool. **No agent framework.** Layout is in bench spec §16 (`bench/src/bench/…`, `personas/`, `prompts/`, `rubrics/`, `tests/`, `runs/`).
 
-Planned commands (bench spec §15, §17):
+Setup and checks, run from `bench/`:
+
+```
+python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+.venv/bin/pytest                              # all tests, offline
+.venv/bin/mypy src tests                      # typecheck
+```
+
+Commands (bench spec §15, §17). `pytest` works now; the `bench` commands arrive with their tickets:
 
 ```
 pytest                                         # unit tests + offline end-to-end (fake LLM client, no network)
