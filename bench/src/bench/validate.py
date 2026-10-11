@@ -565,25 +565,36 @@ def _read_scores(path: Path, expected: list[tuple[Slot, str]]) -> PickScores | N
         raise BenchError(f"{path} can't be read as a UTF-8 CSV ({e}). Save it as CSV UTF-8, comma-separated.") from None
     slots = {(slot.persona, item): (slot, item) for slot, item in expected}  # one pick per persona
     scores: PickScores = {}
-    reader = csv.reader(io.StringIO(text, newline=""))
-    header = next(reader, [])
-    if header != ["persona", "item", "score"]:
-        raise BenchError(f"{path}: the first line must be `persona,item,score` (comma-separated), not `{','.join(header)}`")
-    for line, row in enumerate(reader, start=2):
-        if not any(field.strip() for field in row):
-            continue
-        if len(row) != 3:
-            raise BenchError(f"{path}, line {line}: expected 3 fields (persona, item, score), got {len(row)}")
-        persona, item, score = (field.strip() for field in row)
-        key = slots.get((persona, item))
-        if key is None:
-            raise BenchError(f"{path}, line {line}: {persona} {item} isn't on the scoring sheets")
-        if key in scores:
-            raise BenchError(f"{path}, line {line}: {persona} {item} is there more than once")
-        if score not in {"", "1", "2", "3", "4", "5"}:
-            raise BenchError(f"{path}, line {line}: the score for {persona} {item} must be a whole number from 1 to 5, or blank; got `{score}`")
-        scores[key] = int(score) if score else None
+    reader = csv.reader(io.StringIO(text, newline=""), strict=True)  # strict: a broken quote is an error, not a score
+    try:
+        _check_header(path, next(reader, []))
+        for row in reader:
+            _add_row(path, reader.line_num, row, slots, scores)
+    except csv.Error as e:
+        raise BenchError(f"{path}, line {reader.line_num}: isn't valid CSV ({e})") from None
     absent = [f"{slot.persona} {item}" for slot, item in expected if (slot, item) not in scores]
     if absent:
         raise BenchError(f"{path}: rows missing for {', '.join(absent[:3])}{' …' if len(absent) > 3 else ''}. Leave a score blank rather than delete its row.")
     return scores if any(score is not None for score in scores.values()) else None
+
+
+def _check_header(path: Path, header: list[str]) -> None:
+    if header != ["persona", "item", "score"]:
+        raise BenchError(f"{path}: the first line must be `persona,item,score` (comma-separated), not `{','.join(header)}`")
+
+
+def _add_row(path: Path, line: int, row: list[str], slots: dict[tuple[str, str], tuple[Slot, str]], scores: PickScores) -> None:
+    """One CSV row's score into `scores`, checked against the picks and items on the sheets."""
+    if not any(field.strip() for field in row):
+        return
+    if len(row) != 3:
+        raise BenchError(f"{path}, line {line}: expected 3 fields (persona, item, score), got {len(row)}")
+    persona, item, score = (field.strip() for field in row)
+    key = slots.get((persona, item))
+    if key is None:
+        raise BenchError(f"{path}, line {line}: {persona} {item} isn't on the scoring sheets")
+    if key in scores:
+        raise BenchError(f"{path}, line {line}: {persona} {item} is there more than once")
+    if score not in {"", "1", "2", "3", "4", "5"}:
+        raise BenchError(f"{path}, line {line}: the score for {persona} {item} must be a whole number from 1 to 5, or blank; got `{score}`")
+    scores[key] = int(score) if score else None

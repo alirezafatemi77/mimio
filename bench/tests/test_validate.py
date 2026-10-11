@@ -466,6 +466,8 @@ def test_blank_scores_and_picks_without_a_current_judgement_count_as_missing(val
         (lambda t: t + "p07_reassurance,C1_goal,4\n", "C1_goal"),  # not on p07's sheet
         (lambda t: t + t.splitlines()[1] + "\n", "more than once"),
         (lambda t: "\n".join(t.splitlines()[:-1]) + "\n", "missing"),
+        (lambda t: t.replace(",4\n", ',"4\n', 1), "isn't valid CSV"),  # a quote never closed
+        (lambda t: t.replace(",4\n", "," + "4" * 200_000 + "\n", 1), "isn't valid CSV"),  # past the parser's field limit
     ],
 )
 def test_a_malformed_csv_is_a_clear_error(
