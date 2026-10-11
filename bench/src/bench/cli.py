@@ -8,7 +8,8 @@ from bench.check_models import check_models
 from bench.config import load_config
 from bench.errors import BenchError
 from bench.llm import Provider, real_provider
-from bench.runner import run_bench
+from bench.dry_run import report as dry_run_report
+from bench.runner import prepare, run_bench
 
 
 def main(argv: list[str] | None = None, provider: Provider | None = None) -> int:
@@ -22,6 +23,7 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     run.add_argument("--personas", help="comma-separated short or full IDs (default: all)")
     run.add_argument("--runs", type=int, help="runs per persona (default: from config)")
     run.add_argument("--label", default="dev")
+    run.add_argument("--dry-run", action="store_true", help="print call counts and an upper-bound cost; no API calls")
     commands.add_parser(
         "check-models", parents=[shared], help="confirm the configured models exist, have prices and answer"
     )
@@ -29,6 +31,12 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
 
     try:
         config = load_config(args.config)
+        if args.command == "run" and args.dry_run:
+            agents = _split_names(args.agents)
+            personas_arg = _split_names(args.personas) if args.personas else None
+            resolved, personas = prepare(config, args.config.parent, agents, personas_arg, args.runs)
+            print(dry_run_report(resolved, args.config.parent, agents, personas))
+            return 0
         provider = provider or real_provider(config)
         if args.command == "check-models":
             passed, report = check_models(config, provider)

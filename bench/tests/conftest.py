@@ -64,8 +64,8 @@ def echo_agent() -> Iterator[str]:
     unregister(EchoAgent.name)
 
 
-def add_persona(root: Path, persona_id: str) -> None:
+def add_persona(root: Path, persona_id: str, **changes: object) -> None:
     """Copy the p07 fixture under another ID into the throwaway bench."""
     data = yaml.safe_load((FIXTURE_PERSONAS / "p07_reassurance.yaml").read_text())
-    data["id"] = persona_id
+    data.update(id=persona_id, **changes)
     (root / "personas" / f"{persona_id}.yaml").write_text(yaml.safe_dump(data))

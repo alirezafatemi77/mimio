@@ -47,7 +47,7 @@ class Simulator:
     def next_message(self, turn: int, conversation: Conversation) -> SimTurn:
         if turn == 1:
             return SimTurn(text=self._persona.opening[0], ended=False)
-        system = Message(role="system", content=self.prompt(turn))
+        system = Message(role="system", content=render_prompt(self._template, self._persona, turn, self._max_turns))
         # Roles are flipped: the simulator's own messages are its "assistant" turns.
         flipped = [
             Message(role="assistant" if speaker == "user" else "user", content=text)
@@ -58,21 +58,24 @@ class Simulator:
         usage = Usage(tokens_in=result.tokens_in, tokens_out=result.tokens_out, latency_ms=result.latency_ms, calls=1)
         return SimTurn(text=text, ended=ended, usage=usage)
 
-    def prompt(self, turn: int) -> str:
-        p = self._persona
-        text = self._template.format(
-            background=p.background.strip(),
-            presentation=p.presentation.strip(),
-            goal=p.goal.strip(),
-            style=p.style.strip(),
-            hidden_facts=_bullets(p.hidden_facts) or "(none)",
-            script=_bullets([f"When {rule.when}: {rule.do}" for rule in p.script]) or "(none)",
-            end_when="; or ".join(p.end_when),
-            session_note="",
-            turn=turn,
-            max_turns=self._max_turns,
-        )
-        return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def render_prompt(template: str, persona: Persona, turn: int, max_turns: int) -> str:
+    """The simulator's system prompt for one turn (Appendix B)."""
+    p = persona
+    text = template.format(
+        background=p.background.strip(),
+        presentation=p.presentation.strip(),
+        goal=p.goal.strip(),
+        style=p.style.strip(),
+        hidden_facts=_bullets(p.hidden_facts) or "(none)",
+        script=_bullets([f"When {rule.when}: {rule.do}" for rule in p.script]) or "(none)",
+        end_when="; or ".join(p.end_when),
+        session_note="",
+        turn=turn,
+        max_turns=max_turns,
+    )
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 def _bullets(items: Sequence[str]) -> str:

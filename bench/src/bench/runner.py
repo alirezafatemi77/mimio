@@ -20,16 +20,10 @@ from bench.personas import Persona, load_personas, select_personas
 from bench.simulator import Conversation, Simulator
 
 
-def run_bench(
-    config: Config,
-    root: Path,
-    agent_names: list[str],
-    persona_ids: list[str] | None,
-    runs: int | None,
-    label: str,
-    provider: Provider,
-) -> Path:
-    """Play every selected persona x run x agent, `run.concurrency` at a time. Returns the run folder."""
+def prepare(
+    config: Config, root: Path, agent_names: list[str], persona_ids: list[str] | None, runs: int | None
+) -> tuple[Config, list[Persona]]:
+    """Check the selection and resolve `--runs` into the config. Shared by `run` and `run --dry-run`."""
     if runs is not None:
         if runs < 1:
             raise BenchError("--runs must be at least 1")
@@ -41,6 +35,20 @@ def run_bench(
     personas = load_personas(root / "personas")
     if persona_ids:
         personas = select_personas(personas, persona_ids)
+    return config, personas
+
+
+def run_bench(
+    config: Config,
+    root: Path,
+    agent_names: list[str],
+    persona_ids: list[str] | None,
+    runs: int | None,
+    label: str,
+    provider: Provider,
+) -> Path:
+    """Play every selected persona x run x agent, `run.concurrency` at a time. Returns the run folder."""
+    config, personas = prepare(config, root, agent_names, persona_ids, runs)
     two_session = [p.id for p in personas if p.sessions == 2]
     if two_session:
         raise BenchError(f"two-session personas aren't supported yet (T3): {', '.join(two_session)}")
@@ -48,7 +56,7 @@ def run_bench(
     run_dir = _new_run_dir(root / "runs", label)
     selection = {"agents": agent_names, "personas": [p.id for p in personas], "label": label}
     _write_config(run_dir, config, selection)
-    client = LLMClient(config, provider, run_dir / "calls.jsonl")
+    client = LLMClient(config, provider, run_dir / "calls.jsonl", run_dir / "cost.json")
     template = (root / "prompts" / f"{config.prompts.simulator}.md").read_text()
 
     # The run stops on the first failure, cap stop or Ctrl-C: conversations not yet started never start,
@@ -87,11 +95,15 @@ def run_bench(
         for future in futures:
             future.cancel()  # only queued ones can be cancelled
         wait(futures)
+        client.finish("incomplete")
         raise
     finally:
         pool.shutdown(wait=False)
-    for future in futures:
-        future.result()  # re-raise anything play_one couldn't catch
+    uncaught = [e for e in (future.exception() for future in futures) if e is not None]
+    # Complete means every planned conversation finished (T8 adds: and was judged).
+    client.finish("incomplete" if failures or uncaught else "complete")
+    if uncaught:
+        raise uncaught[0]  # anything play_one couldn't catch
     if failures:
         more = f" (and {len(failures) - 1} more)" if len(failures) > 1 else ""
         raise BenchError(f"run stopped: {failures[0]}{more}")
