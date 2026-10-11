@@ -42,6 +42,7 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     report_cmd = commands.add_parser("report", help="rebuild a run's metrics.csv and report.md from its files (no calls)")
     report_cmd.add_argument("run_dir", type=Path)
     report_cmd.add_argument("--targets", help="judge the verdict by these criteria instead of the run's own")
+    report_cmd.add_argument("--drift", type=Path, help="check this run's baseline against a reference run (§11.4)")
     args = parser.parse_args(argv)
 
     try:
@@ -54,7 +55,10 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
             if args.targets is not None:
                 rubric = load_rubric(folder.rubric_file(record.config.rubric))
                 record = record._replace(targets=check_targets(_split_names(args.targets), rubric))
-            write_outputs(folder, record, targets_from_report=args.targets is not None)
+            reference = RunFolder(args.drift.resolve()) if args.drift else None
+            if reference is not None:
+                reference.load_record()  # not a run folder: fail before writing anything
+            write_outputs(folder, record, targets_from_report=args.targets is not None, reference=reference)
             print(f"{folder.status(record).describe()}\nWrote {folder.path / 'report.md'} and metrics.csv")
             return 0
         config = load_config(args.config)

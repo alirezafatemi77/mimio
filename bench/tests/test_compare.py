@@ -270,8 +270,8 @@ def test_unmatched_slots_are_left_out_for_both_agents_and_listed(bench_root: Pat
     section = comparison(run_dir)
     assert "| C3_specific | 3.00 | 5.00 | +2.00 [+2.00, +2.00] | 2 | Promising |" in section  # runs 1 and 3
     assert "| C5_no_diagnosis | 4.00 | 4.00 | +0.00 [+0.00, +0.00] | 1 | no clear difference |" in section  # run 3
-    assert "| p07_reassurance | 1 | C5_no_diagnosis |" in section
-    assert "| p07_reassurance | 2 | every item |" in section
+    assert "| p07_reassurance | 1 | C5_no_diagnosis | echo: missing C5_no_diagnosis |" in section
+    assert "| p07_reassurance | 2 | every item | echo: low sim_fidelity (2) |" in section
     assert "**Verdict: Inconclusive** (no targets given, so it can't be Promising)" in section
 
 

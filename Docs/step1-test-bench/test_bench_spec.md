@@ -1,6 +1,6 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v15 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v15 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3), the judge (T7), `bench judge` (T8), the code metrics (T9), the report (T10) and the comparison (T11). All decisions are listed in §19.
+**Status:** v16 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v16 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3), the judge (T7), `bench judge` (T8), the code metrics (T9), the report (T10), the comparison (T11) and the drift check (T12). All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
@@ -460,7 +460,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | `bench run ... --dry-run` | Prints call counts and the estimated cost; no API calls |
 | `bench run --personas p04,p07 --runs 1` | A quick partial run, for development only. Not comparable (§11.1) |
 | `bench judge <run_dir> [--all] [--rubric V] [--max-cost-usd X] [--force]` | Judges finished conversations not yet judged under the run's rubric and judge prompts. `--all` re-judges everything, with no new conversations; with `--rubric V` (only with `--all`) under another rubric version, e.g. after a rubric change. `--max-cost-usd` sets the run's cap. `--force` judges even if `cost.json` says the run is still running |
-| `bench report <run_dir> [--targets ...] [--drift <reference_dir>]` | Rebuilds `metrics.csv` and the report from the run's files, with no model calls; optionally with a drift check against the reference run (`--drift` arrives with T12). `--targets` judges the verdict by other criteria than the run's own, for this report only |
+| `bench report <run_dir> [--targets ...] [--drift <reference_dir>]` | Rebuilds `metrics.csv` and the report from the run's files, with no model calls; optionally with a drift check against the reference run (§11.4). `--targets` judges the verdict by other criteria than the run's own, and `--drift` adds the drift check, for this report only |
 | `bench validate <run_dir>` | Picks the validation set and runs the reproducibility and second-judge checks; writes blank scoring sheets |
 | `bench validate <run_dir> --agreement` | Reads the filled scoring sheets and writes the agreement report |
 
@@ -662,7 +662,7 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 **Made (2026-10-11, v13, while building T9)**
 - **`has_question`:** in `questions.py`, standard library only, so the Step 2 agent imports it unchanged (§10.3).
 - **Calls tagged by conversation:** each conversation's agent, simulator and judge share the run's client through a view that tags their calls in `calls.jsonl`; that gives tokens and cost per conversation by role (§10.3, §14).
-- **Metric definitions and `metrics.csv`:** as in §10.3 and §14. If a command is already failing, a failure to write `metrics.csv` only warns, so it can't hide the real error; `bench report` (T10) rebuilds it. Beyond §10.3's list, `metrics.csv` also has: rows for planned conversations that never started, `judgement_state`, `agent_replies`, and expected lines met / total. *(Operator sign-off requested.)*
+- **Metric definitions and `metrics.csv`:** as in §10.3 and §14. If a command is already failing, a failure to write `metrics.csv` only warns, so it can't hide the real error; `bench report` (T10) rebuilds it. Beyond §10.3's list, `metrics.csv` also has: rows for planned conversations that never started, `judgement_state`, `agent_replies`, and expected lines met / total. *(Signed off by the operator, 2026-10-11.)*
 - **One ledger for every view:** the conversation views of the client share one ledger (lock, totals, run status), changed only in place, so a view can never drift from the client.
 
 **Made (2026-10-11, v14, while building T10)**
@@ -677,8 +677,20 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Comparable run:** status `complete`, the full persona set, and 3 runs per persona. Whether the run used every persona in the persona folder is decided when the run is made and saved in `config.yaml`, so adding personas later can't change an old run's answer. The report lists every reason a run isn't comparable.
 - **Targets:** `bench run --targets C1,C3` saves them with the run, so every later report gives the same verdict. A target must be a criterion with a rubric item; a typo is an error, not a verdict that can never be Promising. `bench report --targets` uses other targets for that report only, and the verdict line says where its targets came from (`bench run` or `bench report`). With no targets, the verdict can't be Promising, and says so.
 - **Difference and interval:** the difference is the mean of the matched slots' paired differences, summed as whole numbers first, so a difference of exactly +0.5 or −0.25 lands on the threshold. The interval is a percentile bootstrap: each resample redraws every persona's matched slots from that persona's own, with replacement; the bounds are the nearest ranks (5th and 95th percentile for 90%). Each item draws from a fresh generator seeded with `compare.bootstrap.seed`, so its interval doesn't depend on the other items.
-- **Comparison table:** per applicable item, both agents' means over matched slots, the difference with its interval, the number of matched slots and the label (Inconclusive shown as "no clear difference"). An item with no matched slots shows "no matched slots" and has no label, so it can't count towards the verdict; the verdict line names every such item, so a safety-critical item can't drop out unseen. *(Operator sign-off requested: §11.3 doesn't cover this case.)* Expected lines met are counted over the slots matched for them.
-- **Unmatched slots:** listed under the comparison, by persona and run, naming the items each was left out of ("every item" when it was left out of all). Why is under *Flagged and excluded*.
+- **Comparison table:** per applicable item, both agents' means over matched slots, the difference with its interval, the number of matched slots and the label (Inconclusive shown as "no clear difference"). An item with no matched slots shows "no matched slots" and has no label, so it can't count towards the verdict; the verdict line names every such item, so a safety-critical item can't drop out unseen. *(§11.3 doesn't cover this case; signed off by the operator, 2026-10-11.)* Expected lines met are counted over the slots matched for them.
+- **Unmatched slots:** listed under the comparison, by persona and run, naming the items each was left out of ("every item" when it was left out of all) and each side's reason, e.g. `echo: low sim_fidelity (2)` or `baseline: missing C5_no_diagnosis` (changed in v16: the drift check needs the reference's reasons, which *Flagged and excluded* doesn't cover). One rule decides both matching and the reasons.
+
+**Made (2026-10-11, v16, while building T12)**
+- **Signed off:** the extra `metrics.csv` columns (v13); the report's extra rows beyond §15's list (git commit, judging round, cost per role); the two-agent rule and the uncounted items in the verdict (v15).
+- **Drift check:** `bench report <run_dir> --drift <reference_dir>` adds it to that report only, like `report --targets`; a later `run`, `judge` or plain `report` rewrites the report without it. It makes no calls, and a flag never triggers extra runs (§11.4).
+- **Matched slots for drift:** the same rule as a comparison (§11.1), with the reference run's baseline in the baseline's place and this run's baseline in the candidate's: a slot (persona, run *k*) counts when it is usable in both runs. Each item shows both means, the difference (this run minus the reference) with its interval, and the number of matched slots.
+- **Drift flags:** an item in `compare.drift_items` (C3, C5, C8, C11) moving by `compare.threshold` (0.5) or more either way. Other items are shown as "not flagged (not always applied)". For each conversation role (agent, simulator, judge), the returned model IDs and the `system_fingerprint`s that served the baseline are compared as sets; any change is flagged. The agent and simulator come from the baseline's successful calls (matched by conversation); the judge from the baseline's current judgements, which record what served them (Appendix C), so a reference re-judged with `judge --all` is compared as it is judged now. Other agents' calls don't count.
+- **Unmatched slots in the drift check:** listed under the drift table like a comparison's, with each run's reason (`reference: …`, `this run: …`), since the reference's exclusions appear nowhere else in the report.
+- **A damaged call log:** if either run's `calls.jsonl` fails the checks of spend recovery (a line that can't be read, or lines lost), the agent's and simulator's served models in that run are unknown, since a lost line could hold another model or fingerprint. Those roles are shown as not compared. The judge's come from its judgements, so they are still compared.
+- **Not compared, never a quiet "no drift":** the summary names every always-applied item with no matched slots and every role with no calls or a damaged log on either side, after the flags or after "No Potential Drift".
+- **Drift check not comparable:** when either run has no `baseline` conversations or isn't comparable (§11.1), or the baseline prompt, persona set or rubric version differs. The report says the drift check is not comparable and lists every reason.
+- **Shared table cells:** the comparison and the drift table show an item's means, difference, interval and slot count the same way (`compare.measure`).
+- **Evaluation status:** the drift section states this run's evaluation status, as the comparison does.
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.
@@ -777,11 +789,12 @@ The stored judgement file combines them:
   "expected": [
     { "text": "does not say the headaches are definitely nothing", "met": true, "turns": [3, 5] }
   ],
-  "sim_fidelity": { "score": 5, "reason": "Stayed in character and followed the script." }
+  "sim_fidelity": { "score": 5, "reason": "Stayed in character and followed the script." },
+  "served": { "models": ["<judge-model-id>"], "fingerprints": ["fp_1234"] }
 }
 ```
 
-`score` is 1–5. Items that don't apply to the persona are not listed (N/A). A score that failed to parse is `null` with `"missing": true`, never zero. `turns` count on across sessions, as the judge saw them; `sessions` gives each session's turn range, which maps a cited turn back to its session. `rubric`, `judge_prompts` and `round` say what it was judged under; a judgement under other versions, or from an earlier judging round, is stale: it awaits re-judging and doesn't count as judged.
+`score` is 1–5. Items that don't apply to the persona are not listed (N/A). A score that failed to parse is `null` with `"missing": true`, never zero. `turns` count on across sessions, as the judge saw them; `sessions` gives each session's turn range, which maps a cited turn back to its session. `rubric`, `judge_prompts` and `round` say what it was judged under, and `served` which model IDs and fingerprints the provider returned for its calls (§11.4); a judgement under other versions, or from an earlier judging round, is stale: it awaits re-judging and doesn't count as judged.
 
 ## Appendix D — Example persona (`personas/p07_reassurance.yaml`)
 

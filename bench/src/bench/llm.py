@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, NamedTuple, Protocol, cast
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
@@ -104,6 +104,20 @@ class LoggedCall(BaseModel):
     error: str | None = None
 
 
+class Served(NamedTuple):
+    """The model IDs and `system_fingerprint`s the provider returned for some calls."""
+
+    models: tuple[str, ...]
+    fingerprints: tuple[str, ...]
+
+    @classmethod
+    def of(cls, models: Iterable[str | None], fingerprints: Iterable[str | None]) -> "Served":
+        return cls(tuple(sorted({m for m in models if m})), tuple(sorted({f for f in fingerprints if f})))
+
+    def __str__(self) -> str:
+        return f"{', '.join(self.models) or '–'}; {', '.join(self.fingerprints) or '–'}"
+
+
 def read_logged_calls(calls_log: Path) -> list[LoggedCall]:
     """The calls in calls.jsonl that can be read, for metrics and reports. Lines that can't are skipped:
     spend recovery (`recover_spent`) is the strict reader, which fails closed instead."""
@@ -126,6 +140,16 @@ def sum_by_role(calls: Iterable[LoggedCall]) -> dict[Role, RoleSpend]:
         spend.tokens_out += call.tokens_out
         spend.cost_usd += call.cost_usd or 0.0
     return totals
+
+
+def log_is_whole(calls_log: Path, cost_file: Path) -> bool:
+    """Whether calls.jsonl holds every call: no unreadable line and none lost (spend recovery's checks).
+    A damaged log may be missing any call, so whatever is read from it is incomplete."""
+    try:
+        recover_spent(calls_log, cost_file)
+    except SpendUnknown:
+        return False
+    return True
 
 
 def recover_spent(calls_log: Path, cost_file: Path) -> dict[Role, RoleSpend]:
@@ -316,7 +340,8 @@ class FakeProvider:
     """Scripted replies per role, for offline tests. Records every request it gets.
 
     `delay_s` makes each call take that long, so tests can have several calls in flight at once.
-    Thread-safe; `max_in_flight` records the most calls it ever had running together.
+    Thread-safe; `max_in_flight` records the most calls it ever had running together. Every reply is
+    served as the requested model, with `fingerprint` as its `system_fingerprint`.
     """
 
     def __init__(
@@ -324,6 +349,7 @@ class FakeProvider:
         replies: Mapping[Role, Sequence[str] | Callable[[ProviderRequest], str]],
         delay_s: float = 0.0,
         models: Sequence[str] = (),
+        fingerprint: str = "fake",
     ) -> None:
         self._lock = threading.Lock()
         # Per role: a function of the request. A list of replies becomes a function that uses them in order.
@@ -332,6 +358,7 @@ class FakeProvider:
         }
         self._delay_s = delay_s
         self._models = list(models)
+        self._fingerprint = fingerprint
         self._in_flight = 0
         self.max_in_flight = 0
         self.requests: list[ProviderRequest] = []
@@ -355,7 +382,7 @@ class FakeProvider:
             tokens_in=sum(len(m.content.split()) for m in request.messages),
             tokens_out=len(text.split()),
             returned_model=request.model,
-            system_fingerprint="fake",
+            system_fingerprint=self._fingerprint,
         )
 
     def list_models(self) -> list[str]:
