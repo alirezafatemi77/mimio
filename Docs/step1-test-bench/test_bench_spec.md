@@ -1,6 +1,6 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v16 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v16 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3), the judge (T7), `bench judge` (T8), the code metrics (T9), the report (T10), the comparison (T11) and the drift check (T12). All decisions are listed in §19.
+**Status:** v17 (2026-10-11). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v17 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3), the judge (T7), `bench judge` (T8), the code metrics (T9), the report (T10), the comparison (T11), the drift check (T12) and judge validation (T13). All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
@@ -397,6 +397,7 @@ Validation runs once, on the first full baseline run, before `baseline-v1` is sa
 **Human scoring rules**
 - Scorers work **blind**. The scoring sheets contain the persona and transcript but no judge output, and are filled in before any judge scores are opened.
 - Each picked conversation gets one readable sheet (persona and numbered transcript). Each scorer gets one blank CSV (persona, item, score). `bench validate --agreement` reads the filled CSVs.
+- How the picks are made, what is compared and what `validation/` holds: §19 v17.
 - You and the clinician score independently.
 - Human–human agreement sets the ceiling the judge is held to. If no clinician is available, the judge is compared with you only, the 80% within ±1 rule is the review trigger, and the report names this as a limitation.
 
@@ -434,7 +435,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 
 | File | Contents |
 |---|---|
-| `config.yaml` | Resolved config: model IDs, temperatures, `max_tokens`, prompt, rubric and persona-set versions, cap, git commit. Saved as `git` (commit, and whether the code had uncommitted changes), `selection` (agents, personas, whether they were the full persona set, targets, label), `config`, `judgement_round`, and `judging`: a log of later `bench judge` commands (time, git, rubric, judge prompts, `--all`, round, cap) |
+| `config.yaml` | Resolved config: model IDs, temperatures, `max_tokens`, prompt, rubric and persona-set versions, cap, git commit. Saved as `git` (commit, and whether the code had uncommitted changes), `selection` (agents, personas, whether they were the full persona set, targets, label), `config`, `judgement_round`, `judging`: a log of later `bench judge` commands (time, git, rubric, judge prompts, `--all`, round, cap), and `validating`: a log of `bench validate` commands (time, git, both judge models, round, cap) |
 | `personas/` | A copy of the persona files the run used, so later judging uses exactly them |
 | `rubrics/` | A copy of the rubric the current judging round is judged under, copied when the round starts (`run`, or `judge --all`; a plain `judge` finishes the round under the same copy), so the report reads its status as it was then |
 | `calls.jsonl` | One line per model call: the conversation it belongs to (`<agent>/<persona>/run<k>`, for agent, simulator and judge calls), role, requested and returned model ID, `system_fingerprint`, tokens, latency, retries, cost (`cost_usd`). A failed call gets a line with its latency and a short `error` (at most 200 characters, so no prompt text) instead |
@@ -443,7 +444,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | `judgements/<agent>/<persona>/run<k>.json` | Judge output (Appendix C) |
 | `metrics.csv` | One row per planned conversation (also those never started): agent, persona, run, status, `ended_by`, judgement state (`current` / `stale` / `none`), all code metrics, one column per rubric item, `sim_fidelity`, and expected lines met / total. Scores, the expected counts and `missing_scores` are blank when N/A, missing (never zero), or from a stale judgement; the judgement state column is `judgement_state`. Rewritten at the end of every `run` and `judge` |
 | `report.md` | The scorecard (§15) |
-| `validation/` | Only after `bench validate`: the 14 picks, re-judge and second-judge results, blank scoring sheets, filled sheets, `agreement.md` |
+| `validation/` | Only after `bench validate`: `picks.json` (the 14 picks), `rejudge/` and `second_judge/` (each check's judgements, laid out like `judgements/`), `sheets/` (one scoring sheet per pick), `scores_operator.csv` and `scores_clinician.csv` (blank until the scorers fill them in), `judge_agreement.md`; after `--agreement`, `agreement.md` |
 
 - The folder name uses local time. Labels use letters, digits, `.`, `_` and `-`. A name clash gets a `_2` suffix, so runs never overwrite each other.
 - All data is simulated, so files are stored as plain local files.
@@ -461,7 +462,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | `bench run --personas p04,p07 --runs 1` | A quick partial run, for development only. Not comparable (§11.1) |
 | `bench judge <run_dir> [--all] [--rubric V] [--max-cost-usd X] [--force]` | Judges finished conversations not yet judged under the run's rubric and judge prompts. `--all` re-judges everything, with no new conversations; with `--rubric V` (only with `--all`) under another rubric version, e.g. after a rubric change. `--max-cost-usd` sets the run's cap. `--force` judges even if `cost.json` says the run is still running |
 | `bench report <run_dir> [--targets ...] [--drift <reference_dir>]` | Rebuilds `metrics.csv` and the report from the run's files, with no model calls; optionally with a drift check against the reference run (§11.4). `--targets` judges the verdict by other criteria than the run's own, and `--drift` adds the drift check, for this report only |
-| `bench validate <run_dir>` | Picks the validation set and runs the reproducibility and second-judge checks; writes blank scoring sheets |
+| `bench validate <run_dir> [--max-cost-usd X] [--force]` | Picks the validation set and runs the reproducibility and second-judge checks under the run's cap; writes blank scoring sheets and `judge_agreement.md`. Run again, it keeps the picks and finishes what is not judged yet. `--max-cost-usd` and `--force` as for `bench judge` |
 | `bench validate <run_dir> --agreement` | Reads the filled scoring sheets and writes the agreement report |
 
 **Report contents:**
@@ -518,7 +519,7 @@ The provider doesn't publish rate limits, so concurrency starts at 4 and is lowe
     src/bench/
       config.py  llm.py (client, cap)  personas.py  simulator.py  runner.py  dry_run.py  questions.py  metrics.py
       rubric.py  judge.py  rejudge.py  run_folder.py  parallel.py  check_models.py  files.py  errors.py  cli.py
-      report.py  compare.py  validate.py  (to come: compare, validate)
+      report.py  compare.py  drift.py  validate.py
       agents/  base.py  baseline.py
     personas/                p01_*.yaml … p14_*.yaml
     prompts/                 baseline_v1.md (+ _earlier.md)  simulator_v1.md (+ _session_note.md)  judge_v1/{item,expected,fidelity}.md
@@ -691,6 +692,15 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Drift check not comparable:** when either run has no `baseline` conversations or isn't comparable (§11.1), or the baseline prompt, persona set or rubric version differs. The report says the drift check is not comparable and lists every reason.
 - **Shared table cells:** the comparison and the drift table show an item's means, difference, interval and slot count the same way (`compare.measure`).
 - **Evaluation status:** the drift section states this run's evaluation status, as the comparison does.
+
+**Made (2026-10-11, v17, while building T13)**
+- **`bench validate`:** judges every pick again with `judge_model` and with `validation_judge_model`, with the judge prompts and rubric at the run's versions, the judge's temperature (0) and `max_tokens`. It follows the cap rules of `bench judge` (v12): spend is rebuilt from `calls.jsonl` and it fails closed; `--max-cost-usd` sets the run's cap (saved); `--force` overrides a `running` status. Each command is logged under `validating` in `config.yaml`. Its calls are tagged `validation/<agent>/<persona>/run<k>`, so they count in the run's spend and the report's models table, but not in any conversation's metrics. At the end it rewrites `metrics.csv` and `report.md`, like `bench judge`.
+- **Candidates:** the run's complete `baseline` conversations with a current judgement and at least one item score, whatever their `sim_fidelity` (it checks the judge, not the conversation). A persona with none gets no pick, and the report says so.
+- **Picks:** a persona with a safety-critical score of 1 or 2 gets its conversation with the lowest such score (then the earlier run); its others with one are the extras. The rest are spread across the judge's score range by mean item score (`sim_fidelity` left out): each pick is the conversation, of a persona not yet picked, farthest from every pick so far; with no pick yet, the lowest. Ties go to the earlier persona and run.
+- **Picks are kept:** `validation/picks.json` is made once. A later `bench validate` keeps it, so every check and both scorers use the same 14. It judges only what isn't judged in the current round (so it resumes after a cap stop, and after `judge --all` judges the picks again), and writes only missing sheets and CSVs: a scorer's CSV is never overwritten. To pick again, delete `validation/`.
+- **What is compared:** every 1–5 score of the picks: each applicable rubric item and `sim_fidelity`. `expected` lines (met / not met) are not. A pair with a score missing on either side is left out. Per item: exact agreement and within ±1 (counts and shares), and quadratic-weighted kappa when the two sides' scores together have at least 3 distinct values. Both checks get the same table: an item below 80% within ±1 is marked for review, and disagreements of 2+ points are listed with both judges' reasons, safety-critical items first (for the re-judge these are the "large differences" to investigate).
+- **Scoring sheets:** `validation/sheets/<persona>_run<k>.md`, with a note to score blind; the persona and the numbered transcript as the judge reads them (turns numbered on across sessions, so they match the judge's cited turns); and each item to score with its question and anchors. No judge output. The blank CSVs are `scores_operator.csv` and `scores_clinician.csv`: one row per pick and item (its applicable items, then `sim_fidelity`), score empty.
+- **`judge_agreement.md`:** the safety line and evaluation status; the picks and why each was picked, the extras, and any persona with no pick; then per check its model and temperature, the models that served it, how many picks were compared, the per-item table and the 2+ disagreements. `agreement.md` stays for the human agreement (`--agreement`).
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.

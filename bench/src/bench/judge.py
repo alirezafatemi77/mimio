@@ -13,6 +13,7 @@ from typing import Any, NamedTuple, TypeVar
 
 from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError
 
+from bench.config import Role
 from bench.files import read_jsonl, read_prompt, write_atomic
 from bench.llm import CallResult, LLMClient, Message, Served
 from bench.parallel import Stopped
@@ -62,12 +63,13 @@ def persona_text(persona: Persona) -> str:
 
 
 def judge_factory(
-    root: Path, rubric_version: str, prompts_version: str, stamp: dict[str, Any]
+    root: Path, rubric_version: str, prompts_version: str, stamp: dict[str, Any], role: Role = "judge"
 ) -> Callable[[LLMClient], "Judge"]:
-    """Load the rubric and judge prompts once; build a `Judge` per conversation on its tagged client."""
+    """Load the rubric and judge prompts once; build a `Judge` per conversation on its tagged client.
+    `role` is the model role that judges: `validation_judge` for the second judge (§12)."""
     rubric = load_rubric(rubric_path(root, rubric_version))
     prompts = load_judge_prompts(root, prompts_version)
-    return lambda client: Judge(client, rubric, prompts, stamp)
+    return lambda client: Judge(client, rubric, prompts, stamp, role)
 
 
 class _ItemReply(BaseModel):
@@ -101,8 +103,11 @@ class _Conversation(NamedTuple):
 
 
 class Judge:
-    def __init__(self, client: LLMClient, rubric: Rubric, prompts: JudgePrompts, stamp: dict[str, Any]) -> None:
+    def __init__(
+        self, client: LLMClient, rubric: Rubric, prompts: JudgePrompts, stamp: dict[str, Any], role: Role = "judge"
+    ) -> None:
         self._client = client
+        self._role = role
         self._rubric = rubric
         self._prompts = prompts
         # rubric, judge prompts and judging round: recorded in every judgement, so an older one is known stale
@@ -117,8 +122,7 @@ class Judge:
         models and fingerprints that served it (§11.4 compares them within the current round).
         """
         self._served = []
-        messages = [m for m in read_jsonl(transcript) if m.get("type") == "message"]
-        numbered, sessions, last_turn = _numbered(messages)
+        numbered, sessions, last_turn = numbered_transcript(transcript)
         conversation = _Conversation({"persona": persona_text(persona), "transcript": numbered}, last_turn, stop)
 
         items = [self._item(name, conversation) for name in self._rubric.applicable(persona)]
@@ -198,7 +202,7 @@ class Judge:
         for _ in range(2):
             if stop is not None and stop.is_set():
                 raise Stopped
-            reply = self._client.complete("judge", messages)
+            reply = self._client.complete(self._role, messages)
             self._served.append(reply)
             try:
                 return parse(reply.text)
@@ -212,8 +216,10 @@ class Judge:
         return None
 
 
-def _numbered(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, int]], int]:
-    """The transcript for the judge: turns numbered on across sessions, with a marker between sessions."""
+def numbered_transcript(transcript: Path) -> tuple[str, list[dict[str, int]], int]:
+    """The transcript as the judge reads it: "Person" and "Agent", turns numbered on across sessions, with a
+    marker between sessions. Also each session's turn range, and the last turn."""
+    messages = [m for m in read_jsonl(transcript) if m.get("type") == "message"]
     lines: list[str] = []
     sessions: list[dict[str, int]] = []
     offset = 0

@@ -36,7 +36,7 @@ python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 BENCH_LIVE_MAX_COST_USD=<cap> .venv/bin/pytest -m live  # opt-in live smoke test; real calls, costs money
 ```
 
-Commands (bench spec §15, §17). `pytest`, `bench check-models`, `bench run`, `bench judge` and `bench report` work now (real calls need `run.max_cost_usd` and the API key); the rest arrive with their tickets:
+Commands (bench spec §15, §17). `pytest`, `bench check-models`, `bench run`, `bench judge`, `bench report` and `bench validate` (without `--agreement`) work now (real calls need `run.max_cost_usd` and the API key); the rest arrive with their tickets:
 
 ```
 pytest                                         # unit tests + offline end-to-end (fake LLM client, no network)
@@ -47,7 +47,7 @@ bench run --personas p04,p07 --runs 1          # quick dev run; never used for c
 bench run --agents baseline,core_v1 --targets C1,C3,C10,C11 --label core-v1
 bench judge <run_dir> [--all [--rubric V]] [--max-cost-usd X]  # finish judging; --all --rubric v2 after a rubric change
 bench report <run_dir> [--targets ...] [--drift <baseline-v1 dir>]
-bench validate <run_dir> [--agreement]
+bench validate <run_dir> [--max-cost-usd X] [--agreement]
 ```
 
 The live smoke test (1 persona × 1 run × 4 turns) is run by hand only. The offline end-to-end tests run on every change.

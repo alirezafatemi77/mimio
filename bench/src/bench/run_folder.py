@@ -1,7 +1,7 @@
 """A run folder: what the run was asked to do, where its files are, and its status (bench spec §13, §14).
 
     runs/<YYYY-MM-DD_HHMM>_<label>/
-      config.yaml   git, selection, resolved config, and a log of later `bench judge` commands
+      config.yaml   git, selection, resolved config, and logs of later `bench judge` and `bench validate` commands
       personas/     the persona files the run used, so later judging uses exactly them
       calls.jsonl  cost.json  transcripts/  judgements/
 """
@@ -24,6 +24,7 @@ from bench.llm import RunStatus, read_cost
 from bench.personas import Persona, load_persona
 
 ConversationStatus = Literal["complete", "truncated", "not_started"]
+JudgementState = Literal["current", "stale", "none"]
 MIN_FIDELITY = 3  # §11.1: a conversation whose simulator played the persona worse than this isn't usable
 
 
@@ -150,17 +151,24 @@ class RunFolder:
 
     def log_judging(self, record: RunRecord, rejudge_all: bool) -> None:
         """Save the record's (possibly changed) config and round, and note that a judge command ran."""
+        entry = {"rubric": record.config.rubric, "judge_prompts": record.config.prompts.judge, "all": rejudge_all, "round": record.round}
+        self._log_command(record, "judging", entry)
+
+    def log_validation(self, record: RunRecord) -> None:
+        """Save the record's (possibly changed) config, and note that a validate command ran."""
+        models = record.config.models
+        entry = {"judge_model": models.judge_model, "validation_judge_model": models.validation_judge_model, "round": record.round}
+        self._log_command(record, "validating", entry)
+
+    def _log_command(self, record: RunRecord, log: str, entry: dict[str, Any]) -> None:
         saved = self._read_yaml()
         saved["config"] = _dump(record.config)
         saved["judgement_round"] = record.round
-        saved.setdefault("judging", []).append(
+        saved.setdefault(log, []).append(
             {
                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "git": git_state(),
-                "rubric": record.config.rubric,
-                "judge_prompts": record.config.prompts.judge,
-                "all": rejudge_all,
-                "round": record.round,
+                **entry,
                 "max_cost_usd": record.config.run.max_cost_usd,
             }
         )
@@ -213,17 +221,9 @@ class RunFolder:
             return "truncated"
         return "complete" if last.get("type") == "end" and last.get("status") == "complete" else "truncated"
 
-    def judgement_state(self, slot: Slot, record: RunRecord) -> Literal["current", "stale", "none"]:
+    def judgement_state(self, slot: Slot, record: RunRecord) -> JudgementState:
         """current: judged in this round under the run's rubric and prompts. stale: an older judgement."""
-        path = self.judgement(slot)
-        if not path.is_file():
-            return "none"
-        try:
-            judgement = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            return "stale"
-        stamp = record.judgement_stamp()
-        return "current" if all(judgement.get(key) == value for key, value in stamp.items()) else "stale"
+        return judgement_file_state(self.judgement(slot), record)
 
     def is_judged(self, slot: Slot, record: RunRecord) -> bool:
         return self.judgement_state(slot, record) == "current"
@@ -251,6 +251,19 @@ class RunFolder:
 
     def _write_yaml(self, data: dict[str, Any]) -> None:
         write_atomic(self.config_file, yaml.safe_dump(data, sort_keys=False))
+
+
+def judgement_file_state(path: Path, record: RunRecord) -> JudgementState:
+    """Whether the judgement file at `path` was made in the run's current round under its rubric and judge
+    prompts (current), earlier or under others (stale), or doesn't exist (none)."""
+    if not path.is_file():
+        return "none"
+    try:
+        judgement = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return "stale"
+    stamp = record.judgement_stamp()
+    return "current" if all(judgement.get(key) == value for key, value in stamp.items()) else "stale"
 
 
 def _dump(config: Config) -> dict[str, Any]:

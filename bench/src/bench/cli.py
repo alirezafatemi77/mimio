@@ -13,8 +13,9 @@ from bench.llm import Provider, real_provider
 from bench.rejudge import judge_run
 from bench.report import write_outputs
 from bench.rubric import load_rubric, rubric_path
-from bench.run_folder import RunFolder, RunSummary
+from bench.run_folder import RunFolder, RunRecord, RunSummary
 from bench.runner import resolve_selection, run_bench
+from bench.validate import validate_run
 
 
 def main(argv: list[str] | None = None, provider: Provider | None = None) -> int:
@@ -39,6 +40,10 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     judge.add_argument("--rubric", help="judge under another rubric version (needs --all)")
     judge.add_argument("--max-cost-usd", type=float, help="set the run's spending cap (e.g. raise it after a cap stop)")
     judge.add_argument("--force", action="store_true", help="judge even if cost.json says the run is still running")
+    validate = commands.add_parser("validate", help="check the judge: re-judge and second-judge one baseline conversation per persona; write scoring sheets")
+    validate.add_argument("run_dir", type=Path)
+    validate.add_argument("--max-cost-usd", type=float, help="set the run's spending cap (e.g. raise it for validation)")
+    validate.add_argument("--force", action="store_true", help="validate even if cost.json says the run is still running")
     report_cmd = commands.add_parser("report", help="rebuild a run's metrics.csv and report.md from its files (no calls)")
     report_cmd.add_argument("run_dir", type=Path)
     report_cmd.add_argument("--targets", help="judge the verdict by these criteria instead of the run's own")
@@ -48,6 +53,12 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     try:
         if args.command == "judge":
             print(_judge(args, provider).describe())
+            return 0
+        if args.command == "validate":
+            folder, record = _for_calls(args)
+            provider = provider or real_provider(record.config)
+            folder.log_validation(record)
+            print(validate_run(folder, record, provider))
             return 0
         if args.command == "report":
             folder = RunFolder(args.run_dir.resolve())
@@ -96,7 +107,9 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     return 0
 
 
-def _judge(args: argparse.Namespace, provider: Provider | None) -> RunSummary:
+def _for_calls(args: argparse.Namespace) -> tuple[RunFolder, RunRecord]:
+    """The run folder and record for a later command that calls models (`judge`, `validate`): refused while
+    another command may be writing the run, and with `--max-cost-usd` as the run's cap."""
     folder = RunFolder(args.run_dir.resolve())
     record = folder.load_record()
     if folder.cost_status() == "running" and not args.force:
@@ -104,9 +117,14 @@ def _judge(args: argparse.Namespace, provider: Provider | None) -> RunSummary:
             f"{folder.path}: cost.json says the run is still running. If no other command is using this run "
             "(e.g. it crashed), add --force."
         )
-    config = record.config
     if args.max_cost_usd is not None:
-        config = config.with_cap(args.max_cost_usd)
+        record = record._replace(config=record.config.with_cap(args.max_cost_usd))
+    return folder, record
+
+
+def _judge(args: argparse.Namespace, provider: Provider | None) -> RunSummary:
+    folder, record = _for_calls(args)
+    config = record.config
     if args.rubric and args.rubric != config.rubric:
         if not args.rejudge_all:
             raise BenchError(f"judging under rubric {args.rubric} needs --all, so every conversation is judged under it")

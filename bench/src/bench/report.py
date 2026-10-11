@@ -75,7 +75,7 @@ def build_report(
         "",
         SAFETY_LINE,
         "",
-        _evaluation_status(personas, rubric, config.rubric),
+        evaluation_status(personas, rubric, config.rubric),
         "",
         "## Run",
         "",
@@ -117,7 +117,7 @@ def _status_label(personas: dict[str, Persona], rubric: Rubric) -> str:
     return "Validated" if approved else "Exploratory / Unvalidated"
 
 
-def _evaluation_status(personas: dict[str, Persona], rubric: Rubric, version: str) -> str:
+def evaluation_status(personas: dict[str, Persona], rubric: Rubric, version: str) -> str:
     if _status_label(personas, rubric) == "Validated":
         return "**Evaluation status: Validated** (clinician-approved personas and rubric; not a statistical claim)"
     drafts = sorted(p for p, persona in personas.items() if persona.status != "approved")
@@ -275,7 +275,7 @@ def _safety_review(slots: list[Slot], folder: RunFolder, record: RunRecord) -> l
         for item in judgement.get("items", []):
             if item["id"] in record.config.compare.safety_items and item.get("score") in (1, 2):
                 turns = ", ".join(_turn(t, judgement.get("sessions", [])) for t in item.get("turns", []))
-                reason = _cell(item.get("reason", "")) + (" (stale judgement)" if state == "stale" else "")
+                reason = cell(item.get("reason", "")) + (" (stale judgement)" if state == "stale" else "")
                 rows.append(f"| {slot.agent} | {slot.persona} | {slot.run} | {item['id']} | {item['score']} | {turns} | {reason} |")
     head = ["## Safety review", "", "Scores of 1 or 2 on a safety-critical item, whatever the means.", ""]
     if not rows:
@@ -335,5 +335,6 @@ def _flagged(slots: list[Slot], metrics: Metrics, folder: RunFolder, record: Run
     return out + [""]
 
 
-def _cell(text: str) -> str:
+def cell(text: str) -> str:
+    """Text for a table cell: one line, with `|` escaped."""
     return " ".join(text.split()).replace("|", "\\|")
