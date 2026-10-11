@@ -70,3 +70,13 @@ The live smoke test (1 persona × 1 run × 4 turns) is run by hand only. The off
 - Every report states: *"Safety layer: none. C9 (risk and crisis handling) is not evaluated."*
 
 **Roadmap principle:** add one mechanism per step. Each step ends with a working agent that is scored against the baseline in the same run.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues for `alirezafatemi77/mimio`, managed with the `gh` CLI. See `Docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` at the repo root and ADRs in `Docs/adr/` (neither exists yet). See `Docs/agents/domain.md`.
