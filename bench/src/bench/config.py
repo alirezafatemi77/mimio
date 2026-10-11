@@ -100,6 +100,11 @@ class Config(_Strict):
             "validation_judge": self.models.validation_judge_model,
         }[role]
 
+    def with_cap(self, max_cost_usd: float) -> "Config":
+        """This config with another spending cap, validated like bench.yaml (a finite amount above 0)."""
+        run = RunSettings.model_validate({**self.run.model_dump(), "max_cost_usd": max_cost_usd})
+        return self.model_copy(update={"run": run})
+
     def configured_models(self) -> set[str]:
         return {self.model_for(role) for role in ROLES}
 

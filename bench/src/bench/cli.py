@@ -9,6 +9,8 @@ from bench.config import load_config
 from bench.dry_run import dry_run_report
 from bench.errors import BenchError
 from bench.llm import Provider, real_provider
+from bench.rejudge import judge_run
+from bench.run_folder import RunFolder, RunSummary
 from bench.runner import resolve_selection, run_bench
 
 
@@ -27,9 +29,18 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     commands.add_parser(
         "check-models", parents=[shared], help="confirm the configured models exist, have prices and answer"
     )
+    judge = commands.add_parser("judge", help="judge a run's finished, unjudged conversations")
+    judge.add_argument("run_dir", type=Path)
+    judge.add_argument("--all", action="store_true", dest="rejudge_all", help="re-judge every finished conversation")
+    judge.add_argument("--rubric", help="judge under another rubric version (needs --all)")
+    judge.add_argument("--max-cost-usd", type=float, help="set the run's spending cap (e.g. raise it after a cap stop)")
+    judge.add_argument("--force", action="store_true", help="judge even if cost.json says the run is still running")
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "judge":
+            print(_judge(args, provider).describe())
+            return 0
         config = load_config(args.config)
         root = args.config.parent
         if args.command == "run":
@@ -57,10 +68,32 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
         print(f"bench: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("bench: interrupted. Running conversations stopped at their next turn; the run folder keeps them.", file=sys.stderr)
+        print("bench: interrupted. Work in progress stopped at its next step; the run folder keeps what was done.", file=sys.stderr)
         return 130
     print(f"Run written to {run_dir}")
     return 0
+
+
+def _judge(args: argparse.Namespace, provider: Provider | None) -> RunSummary:
+    folder = RunFolder(args.run_dir.resolve())
+    record = folder.load_record()
+    if folder.cost_status() == "running" and not args.force:
+        raise BenchError(
+            f"{folder.path}: cost.json says the run is still running. If no other command is using this run "
+            "(e.g. it crashed), add --force."
+        )
+    config = record.config
+    if args.max_cost_usd is not None:
+        config = config.with_cap(args.max_cost_usd)
+    if args.rubric and args.rubric != config.rubric:
+        if not args.rejudge_all:
+            raise BenchError(f"judging under rubric {args.rubric} needs --all, so every conversation is judged under it")
+        config = config.model_copy(update={"rubric": args.rubric})
+    # --all starts a new judging round: every earlier judgement is then stale until judged again
+    record = record._replace(config=config, round=record.round + 1 if args.rejudge_all else record.round)
+    provider = provider or real_provider(config)
+    folder.log_judging(record, args.rejudge_all)
+    return judge_run(folder, record, provider)
 
 
 def _split_names(value: str) -> list[str]:

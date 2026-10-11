@@ -1,25 +1,22 @@
 """Plays personas against agents and writes the run folder (bench spec §3, §14)."""
 
 import json
-import re
-import subprocess
 import threading
-from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
-
-import yaml
 
 from bench.agents import check_agent_names, make_agent
 from bench.agents.base import Agent, Usage
 from bench.config import Config
 from bench.errors import BenchError, exception_text
 from bench.files import read_prompt
-from bench.judge import Judge, Stopped, load_judge_prompts
-from bench.llm import BudgetExhausted, LLMClient, Provider, RunStatus
+from bench.judge import Judge, load_judge_prompts
+from bench.llm import BudgetExhausted, LLMClient, Provider
+from bench.parallel import raise_if_failed, run_in_parallel
 from bench.personas import Persona, load_personas, select_personas
 from bench.rubric import load_rubric, rubric_path
+from bench.run_folder import RunFolder, RunRecord, Slot
 from bench.simulator import Conversation, Simulator
 
 
@@ -56,14 +53,14 @@ def run_bench(
     """Play every selected persona x run x agent, `run.concurrency` at a time. Returns the run folder."""
     config, personas = resolve_selection(config, root, agent_names, persona_ids, runs)
 
-    run_dir = _new_run_dir(root / "runs", label)
-    selection = {"agents": agent_names, "personas": [p.id for p in personas], "label": label}
-    _write_config(run_dir, config, selection)
-    client = LLMClient(config, provider, run_dir / "calls.jsonl", run_dir / "cost.json")  # writes cost.json
-    status: RunStatus = "incomplete"
+    folder = RunFolder.create(root / "runs", label)
+    record = RunRecord(config, agent_names, [p.id for p in personas])
+    folder.write_record(record, label)
+    folder.snapshot_personas(personas, root / "personas")  # later judging uses exactly these
+    client = LLMClient(config, provider, folder.calls_log, folder.cost_file)  # writes cost.json
     try:
         rubric = load_rubric(rubric_path(root, config.rubric))
-        judge = Judge(client, rubric, load_judge_prompts(root, config.prompts.judge))
+        judge = Judge(client, rubric, load_judge_prompts(root, config.prompts.judge), record.judgement_stamp())
         prompts = SimulatorPrompts(
             template=read_prompt(root, config.prompts.simulator),
             note_template=(
@@ -72,84 +69,40 @@ def run_bench(
                 else ""
             ),
         )
-        if _play_all(config, root, run_dir, client, prompts, judge, agent_names, personas):
-            status = "complete"
+        _play_all(folder, record, {p.id: p for p in personas}, client, prompts, judge, root)
     finally:
-        # §13: complete only when every planned conversation finished and was judged; on every exit path.
-        client.finish(status)
-    return run_dir
+        client.finish(folder.status(record).status)  # on every exit path
+    return folder.path
 
 
 def _play_all(
-    config: Config,
-    root: Path,
-    run_dir: Path,
+    folder: RunFolder,
+    record: RunRecord,
+    personas: dict[str, Persona],
     client: LLMClient,
     prompts: "SimulatorPrompts",
     judge: Judge,
-    agent_names: list[str],
-    personas: list[Persona],
-) -> bool:
-    """Play and judge every conversation, `run.concurrency` at a time.
+    root: Path,
+) -> None:
+    """Play and judge every planned conversation, `run.concurrency` at a time. Raises if the run stopped."""
+    config = record.config
+    stop = threading.Event()  # the first failure, cap stop or Ctrl-C: running conversations stop at their next turn
 
-    Returns whether every planned conversation finished and was judged. Raises `BenchError` if the run
-    stopped early.
-    """
-    # The run stops on the first failure, cap stop or Ctrl-C: conversations not yet started never start,
-    # and running ones stop at their next turn.
-    stop = threading.Event()
-    failures: list[str] = []
-    judged: list[str] = []
-
-    def play_one(agent_name: str, persona: Persona, k: int) -> None:
-        if stop.is_set():
-            return
-        conversation_id = f"{agent_name}/{persona.id}/run{k}"
-        try:
-            client.check_budget()  # spend may have reached the cap without any call failing yet
-            agent = make_agent(agent_name, client, config, root / "prompts")  # fresh per persona run
-            simulator = Simulator(
-                client, persona, template=prompts.template, note_template=prompts.note_template, max_turns=config.run.max_turns
-            )
-            transcript = run_dir / "transcripts" / f"{conversation_id}.jsonl"
-            user_id = f"{persona.id}/run{k}"  # the same in every session, so an agent can recognise a returning user
-            if _play(agent, simulator, transcript, user_id, persona.sessions, config.run.max_turns, stop):
-                # judged as soon as it finishes, under the cap; a truncated conversation never is
-                judge.judge(persona, transcript, run_dir / "judgements" / f"{conversation_id}.json", stop)
-                judged.append(conversation_id)
-        except Stopped:  # the run is stopping: judging gave up, the conversation stays unjudged
-            pass
-        except Exception as e:
-            stop.set()
-            failures.append(f"{conversation_id}: {exception_text(e)}")
+    def play_one(slot: Slot) -> None:
+        persona = personas[slot.persona]
+        client.check_budget()  # spend may have reached the cap without any call failing yet
+        agent = make_agent(slot.agent, client, config, root / "prompts")  # fresh per persona run
+        simulator = Simulator(
+            client, persona, template=prompts.template, note_template=prompts.note_template, max_turns=config.run.max_turns
+        )
+        user_id = f"{slot.persona}/run{slot.run}"  # the same in every session, so an agent can recognise a returning user
+        if _play(agent, simulator, folder.transcript(slot), user_id, persona.sessions, config.run.max_turns, stop):
+            # judged as soon as it finishes, under the cap; a truncated conversation never is
+            judge.judge(persona, folder.transcript(slot), folder.judgement(slot), stop)
 
     # Conversations share nothing but the LLM client (and its budget and call log).
-    # Wait on the futures, not thread joins: on Python 3.11 a join interrupted by Ctrl-C can return
-    # while the thread still runs, so the run would "end" with a conversation still writing and spending.
-    pool = ThreadPoolExecutor(max_workers=config.run.concurrency)
-    futures = [
-        pool.submit(play_one, agent_name, persona, k)
-        for agent_name in agent_names
-        for persona in personas
-        for k in range(1, config.run.runs_per_persona + 1)
-    ]
-    try:
-        wait(futures)
-    except BaseException:  # Ctrl-C: drop queued conversations, let running ones stop at their next turn
-        stop.set()
-        for future in futures:
-            future.cancel()  # only queued ones can be cancelled
-        wait(futures)
-        raise
-    finally:
-        pool.shutdown(wait=False)
-    uncaught = [e for e in (future.exception() for future in futures) if e is not None]
-    if uncaught:
-        raise uncaught[0]  # anything play_one couldn't catch
-    if failures:
-        more = f" (and {len(failures) - 1} more)" if len(failures) > 1 else ""
-        raise BenchError(f"run stopped: {failures[0]}{more}")
-    return len(judged) == len(futures)
+    failures = run_in_parallel(record.planned(), play_one, lambda slot: slot.id, config.run.concurrency, stop)
+    raise_if_failed(failures, "run stopped")
 
 
 class SimulatorPrompts(NamedTuple):
@@ -234,31 +187,3 @@ def _message(session: int, turn: int, role: str, text: str, usage: Usage, meta: 
         "latency_ms": usage.latency_ms,
         "meta": meta,
     }
-
-
-def _new_run_dir(runs: Path, label: str) -> Path:
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", label):
-        raise BenchError(f"--label may only use letters, digits, '.', '_' and '-': {label!r}")
-    base = runs / f"{datetime.now():%Y-%m-%d_%H%M}_{label}"
-    run_dir, n = base, 1
-    while run_dir.exists():
-        n += 1
-        run_dir = base.with_name(f"{base.name}_{n}")
-    run_dir.mkdir(parents=True)
-    return run_dir
-
-
-def _write_config(run_dir: Path, config: Config, selection: dict[str, Any]) -> None:
-    saved = {"git": _git_state(), "selection": selection, "config": config.model_dump(mode="json", by_alias=True)}
-    (run_dir / "config.yaml").write_text(yaml.safe_dump(saved, sort_keys=False), encoding="utf-8")
-
-
-def _git_state() -> dict[str, Any]:
-    """The commit of the bench code that made this run, and whether it had uncommitted changes."""
-    here = str(Path(__file__).parent)
-    try:
-        commit = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
-        status = subprocess.run(["git", "-C", here, "status", "--porcelain"], capture_output=True, text=True, check=True)
-    except (OSError, subprocess.CalledProcessError):
-        return {"commit": "unknown", "dirty": None}
-    return {"commit": commit.stdout.strip(), "dirty": bool(status.stdout.strip())}
