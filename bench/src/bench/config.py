@@ -1,7 +1,7 @@
 """The bench config file, `bench.yaml` (bench spec §15)."""
 
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from bench.errors import BenchError, invalid_message, problems_of
 
 Role = Literal["agent", "user_sim", "judge", "validation_judge"]
+ROLES: tuple[Role, ...] = get_args(Role)
 
 
 class ConfigError(BenchError):
@@ -48,7 +49,7 @@ class RunSettings(_Strict):
     max_turns: int = Field(ge=1)
     concurrency: int = Field(ge=1)
     persona_set: str
-    max_cost_usd: float | None = Field(default=None, gt=0)
+    max_cost_usd: float | None = Field(default=None, gt=0, allow_inf_nan=False)  # inf would mean no cap
 
 
 class Prompts(_Strict):
@@ -95,10 +96,17 @@ class Config(_Strict):
             "validation_judge": self.models.validation_judge_model,
         }[role]
 
+    def configured_models(self) -> set[str]:
+        return {self.model_for(role) for role in ROLES}
+
     def unpriced_models(self) -> list[str]:
         """Configured models with no entry in the price table."""
-        roles: list[Role] = ["agent", "user_sim", "judge", "validation_judge"]
-        return sorted({self.model_for(r) for r in roles} - set(self.prices_usd_per_mtok))
+        return sorted(self.configured_models() - set(self.prices_usd_per_mtok))
+
+    def zero_priced_models(self) -> list[str]:
+        """Configured models priced at 0 in and out: with these, spend never grows and the cap never fires."""
+        prices = self.prices_usd_per_mtok
+        return sorted(m for m in self.configured_models() if m in prices and prices[m].in_ == 0 and prices[m].out == 0)
 
     def temperature_for(self, role: Role) -> float:
         t = self.temperature

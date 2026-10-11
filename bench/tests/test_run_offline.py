@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from bench.cli import main
+from conftest import EditConfig
 from bench.llm import FakeProvider
 
 OPENING = "sorry if this is silly but can headaches every day be a sign of something bad?"
@@ -33,12 +34,6 @@ def scripted() -> FakeProvider:
     )
 
 
-def set_config(root: Path, **run_settings: object) -> None:
-    config = yaml.safe_load((root / "bench.yaml").read_text())
-    config["run"].update(run_settings)
-    (root / "bench.yaml").write_text(yaml.safe_dump(config))
-
-
 def test_real_calls_need_a_spending_cap(bench_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # The committed bench.yaml leaves max_cost_usd unset, so the real provider must refuse.
     code = main(["run", "--config", str(bench_root / "bench.yaml")], provider=None)
@@ -49,9 +44,9 @@ def test_real_calls_need_a_spending_cap(bench_root: Path, capsys: pytest.Capture
 
 
 def test_real_calls_need_the_api_key(
-    bench_root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    set_config(bench_root, max_cost_usd=0.10)
+    edit_config(lambda c: c["run"].update(max_cost_usd=0.10))
     monkeypatch.delenv("CHEAPERINFERENCE_API_KEY", raising=False)
 
     code = main(["run", "--config", str(bench_root / "bench.yaml")], provider=None)
@@ -60,12 +55,15 @@ def test_real_calls_need_the_api_key(
     assert "CHEAPERINFERENCE_API_KEY" in capsys.readouterr().err
 
 
-def test_reaching_the_cap_stops_the_conversation(bench_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    # Fake costs are 0 at the placeholder prices; give the agent a price so spend can reach the cap.
-    config = yaml.safe_load((bench_root / "bench.yaml").read_text())
-    config["prices_usd_per_mtok"]["<agent-model-id>"] = {"in": 1000.0, "out": 1000.0}
-    config["run"]["max_cost_usd"] = 0.01
-    (bench_root / "bench.yaml").write_text(yaml.safe_dump(config))
+def test_reaching_the_cap_stops_the_conversation(
+    bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def priced_agent_and_tiny_cap(c: dict[str, Any]) -> None:
+        # Fake costs are 0 at the placeholder prices; give the agent a price so spend can reach the cap.
+        c["prices_usd_per_mtok"]["<agent-model-id>"] = {"in": 1000.0, "out": 1000.0}
+        c["run"]["max_cost_usd"] = 0.01
+
+    edit_config(priced_agent_and_tiny_cap)
     provider = FakeProvider({"user_sim": ["more"] * 5, "agent": ["a long enough reply"] * 5})
 
     code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "1"], provider=provider)
@@ -163,10 +161,8 @@ def test_the_simulator_plays_the_persona_with_roles_flipped(bench_root: Path) ->
     ]
 
 
-def test_max_turns_always_ends_the_session(bench_root: Path) -> None:
-    config = yaml.safe_load((bench_root / "bench.yaml").read_text())
-    config["run"]["max_turns"] = 3
-    (bench_root / "bench.yaml").write_text(yaml.safe_dump(config))
+def test_max_turns_always_ends_the_session(bench_root: Path, edit_config: EditConfig) -> None:
+    edit_config(lambda c: c["run"].update(max_turns=3))
     provider = FakeProvider({"user_sim": ["more", "and more"], "agent": ["a1", "a2", "a3"]})
 
     run_dir = run_bench(bench_root, provider, "--personas", "p07", "--runs", "1")
@@ -223,3 +219,18 @@ def test_a_failed_model_call_truncates_the_conversation_and_names_it(
     assert lines[-1]["type"] == "end"
     assert lines[-1]["status"] == "truncated"
     assert lines[-1]["ended_by"] == "error"
+
+
+def test_real_calls_refuse_zero_prices(
+    bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With every price at 0.0 (the committed placeholders), spend never grows and the cap never fires.
+    edit_config(lambda c: c["run"].update(max_cost_usd=0.10))
+    monkeypatch.setenv("CHEAPERINFERENCE_API_KEY", "not-used")
+
+    code = main(["run", "--config", str(bench_root / "bench.yaml")], provider=None)
+
+    assert code != 0
+    err = capsys.readouterr().err
+    assert "price" in err
+    assert "<agent-model-id>" in err

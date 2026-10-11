@@ -88,3 +88,15 @@ def test_a_failed_call_is_logged_with_its_error(tmp_path: Path) -> None:
     assert call["role"] == "agent"
     assert "no scripted reply" in call["error"]
     assert client.spent_usd == 0
+
+
+def test_a_max_tokens_override_stays_within_the_role_limit(tmp_path: Path) -> None:
+    provider = FakeProvider({"agent": ["a b", "a b"]})
+    client = LLMClient(config(), provider, tmp_path / "calls.jsonl")
+
+    client.complete("agent", PROMPT, max_tokens=8)
+    client.complete("agent", PROMPT, max_tokens=100_000)  # above the agent's 600
+
+    assert [r.max_tokens for r in provider.requests] == [8, 600]
+    with pytest.raises(ValueError):
+        client.complete("agent", PROMPT, max_tokens=0)

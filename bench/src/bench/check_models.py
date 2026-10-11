@@ -1,10 +1,9 @@
 """`bench check-models`: are the four configured models offered, priced and answering? (bench spec §15)"""
 
-from bench.config import Config, Role
+from bench.config import ROLES, Config
 from bench.errors import BenchError
 from bench.llm import LLMClient, Message, Provider
 
-ROLES: list[Role] = ["agent", "user_sim", "judge", "validation_judge"]
 CHECK_PROMPT = [Message(role="user", content="Reply with the word OK.")]
 CHECK_MAX_TOKENS = 8  # a tiny call: enough to answer "OK"
 
@@ -15,14 +14,15 @@ def check_models(config: Config, provider: Provider) -> tuple[bool, list[str]]:
         offered = set(provider.list_models())
     except Exception as e:
         raise BenchError(f"couldn't list the provider's models: {type(e).__name__}: {e}") from e
-    client = LLMClient(config, provider, calls_log=None)
+    unpriced = set(config.unpriced_models())
+    client = LLMClient(config, provider, calls_log=None)  # no run folder, so no call log; the report is the record
     all_passed, lines = True, []
     for role in ROLES:
         model = config.model_for(role)
         problem, detail = "", ""
         if model not in offered:
             problem = "not offered by the provider"
-        elif model not in config.prices_usd_per_mtok:
+        elif model in unpriced:
             problem = "no price in prices_usd_per_mtok"
         else:
             try:

@@ -433,9 +433,9 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | File | Contents |
 |---|---|
 | `config.yaml` | Resolved config: model IDs, temperatures, `max_tokens`, prompt, rubric and persona-set versions, cap, git commit. Saved as `git` (commit, and whether the code had uncommitted changes), `selection` (agents, personas, label) and `config` |
-| `calls.jsonl` | One line per model call: role, requested and returned model ID, `system_fingerprint`, tokens, latency, retries, cost (`cost_usd`). A failed call gets a line with `error` instead |
+| `calls.jsonl` | One line per model call: role, requested and returned model ID, `system_fingerprint`, tokens, latency, retries, cost (`cost_usd`). A failed call gets a line with its latency and a short `error` (at most 200 characters, so no prompt text) instead |
 | `cost.json` | Spend by role, the cap, and run status (`complete` / `incomplete`) |
-| `transcripts/<agent>/<persona>/run<k>.jsonl` | One line per message: role, text, turn, session, timestamp, tokens, latency, `meta`; plus a final `end` line with the conversation status (`complete` / `truncated`) and `ended_by` (`simulator`, `max_turns` or `error`) |
+| `transcripts/<agent>/<persona>/run<k>.jsonl` | One line per message: role, text, turn, session, timestamp, tokens, latency, `meta`; plus a final `end` line with the conversation status (`complete` / `truncated`) and `ended_by` (`simulator`, `max_turns`, `cap` or `error`) |
 | `judgements/<agent>/<persona>/run<k>.json` | Judge output (Appendix C) |
 | `metrics.csv` | One row per conversation: agent, persona, run, status, all code metrics and judge scores |
 | `report.md` | The scorecard (§15) |
@@ -613,8 +613,10 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 
 **Made (2026-10-11, v7, while building T6)**
 - **Real client:** the `openai` SDK with its own 60 s timeout and at most 3 retries. A reply with no token usage is an error, because its cost can't be tracked (§4).
-- **Minimal cap:** inside the shared client, one lock. Every configured model needs a price before a run starts. A cap stop saves the conversation as `truncated` (`ended_by: cap`) and stops the run; T5 adds `cost.json` and run status (§13).
-- **`check-models`:** tiny calls of at most 8 output tokens; no call for a model that isn't offered or priced (§15).
+- **Minimal cap:** inside the shared client, one lock (no separate `budget.py` yet). Every configured model needs a price before a run starts. A cap stop saves the conversation as `truncated` (`ended_by: cap`) and stops the run; T5 adds `cost.json` and run status (§13).
+- **Cap safety:** `max_cost_usd` must be a finite amount above 0. The real provider refuses a configured model priced at 0 in and out, because spend would never grow and the cap would never fire. A `max_tokens` override can only lower a role's limit (§13).
+- **Failed calls:** logged in `calls.jsonl` with latency and a short `error`; later metrics count these lines as errors (§10.3, §14).
+- **`check-models`:** tiny calls of at most 8 output tokens; no call for a model that isn't offered or priced. There is no run folder, so its calls aren't logged; the printed report is the record (§15).
 - **Live smoke test:** opt-in with `pytest -m live` plus a cap in `BENCH_LIVE_MAX_COST_USD` (§17).
 
 **Still open (settle before the first full run)**

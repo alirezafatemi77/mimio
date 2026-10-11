@@ -2,7 +2,7 @@
 
 Opt-in only, never part of the default `pytest`. Run it from bench/ with a small cap you choose:
 
-    BENCH_LIVE_MAX_COST_USD=0.05 .venv/bin/pytest -m live
+    BENCH_LIVE_MAX_COST_USD=<cap> .venv/bin/pytest -m live
 
 It needs CHEAPERINFERENCE_API_KEY, and real model IDs and prices in bench.yaml (§19 open items).
 """
@@ -11,23 +11,26 @@ import json
 import os
 from pathlib import Path
 
+from typing import Any
+
 import pytest
-import yaml
 
 from bench.cli import main
+from conftest import EditConfig
 
 pytestmark = pytest.mark.live
 
 
-def test_one_short_conversation_against_the_real_provider(bench_root: Path) -> None:
+def test_one_short_conversation_against_the_real_provider(bench_root: Path, edit_config: EditConfig) -> None:
     cap = os.environ.get("BENCH_LIVE_MAX_COST_USD")
     if not cap:
         pytest.skip("set BENCH_LIVE_MAX_COST_USD to a small cap to run the live smoke test")
-    config = yaml.safe_load((bench_root / "bench.yaml").read_text())
-    if any(model.startswith("<") for model in config["models"].values()):
-        pytest.fail("fill in real model IDs and prices in bench.yaml first (§19 open items)")
-    config["run"].update(max_turns=4, max_cost_usd=float(cap))
-    (bench_root / "bench.yaml").write_text(yaml.safe_dump(config))
+    def smoke_settings(c: dict[str, Any]) -> None:
+        if any(model.startswith("<") for model in c["models"].values()):
+            pytest.fail("fill in real model IDs and prices in bench.yaml first (§19 open items)")
+        c["run"].update(max_turns=4, max_cost_usd=float(cap))
+
+    edit_config(smoke_settings)
 
     code = main(
         ["run", "--config", str(bench_root / "bench.yaml"), "--personas", "p07", "--runs", "1", "--label", "smoke"],

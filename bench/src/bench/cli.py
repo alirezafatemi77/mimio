@@ -15,14 +15,16 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     """Run a command. Tests pass a fake `provider`; otherwise the real one is used, behind the cap."""
     parser = argparse.ArgumentParser(prog="bench", description="Simulated-user test bench.")
     commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("run", help="play personas against agents and write a run folder")
-    run.add_argument("--config", type=Path, default=Path("bench.yaml"))
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--config", type=Path, default=Path("bench.yaml"))
+    run = commands.add_parser("run", parents=[shared], help="play personas against agents and write a run folder")
     run.add_argument("--agents", default="baseline", help="comma-separated agent names")
     run.add_argument("--personas", help="comma-separated short or full IDs (default: all)")
     run.add_argument("--runs", type=int, help="runs per persona (default: from config)")
     run.add_argument("--label", default="dev")
-    check = commands.add_parser("check-models", help="confirm the configured models exist, have prices and answer")
-    check.add_argument("--config", type=Path, default=Path("bench.yaml"))
+    commands.add_parser(
+        "check-models", parents=[shared], help="confirm the configured models exist, have prices and answer"
+    )
     args = parser.parse_args(argv)
 
     try:

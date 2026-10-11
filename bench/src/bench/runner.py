@@ -85,12 +85,14 @@ def _play(
                 reply = agent.respond(sim.text)
                 write(_message(turn, "agent", reply.reply, reply.usage, reply.meta))
                 conversation.append(("agent", reply.reply))
-        except BudgetExhausted as e:  # the cap: keep what happened, start nothing new
-            write({"type": "end", "status": "truncated", "ended_by": "cap"})
-            raise BenchError(f"{conversation_id}: stopped: {e}") from e
-        except Exception as e:  # any provider or agent failure: keep what happened, stop the run
-            write({"type": "end", "status": "truncated", "ended_by": "error", "error": f"{type(e).__name__}: {e}"})
-            raise BenchError(f"{conversation_id}: stopped by an error: {type(e).__name__}: {e}") from e
+        except Exception as e:  # the cap, or any provider or agent failure: keep what happened, stop the run
+            end: dict[str, Any] = {"type": "end", "status": "truncated"}
+            if isinstance(e, BudgetExhausted):
+                end["ended_by"] = "cap"
+            else:
+                end.update(ended_by="error", error=f"{type(e).__name__}: {e}"[:200])
+            write(end)
+            raise BenchError(f"{conversation_id}: stopped: {type(e).__name__}: {e}") from e
         write({"type": "end", "status": "complete", "ended_by": ended_by})
 
 

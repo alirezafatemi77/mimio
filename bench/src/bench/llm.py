@@ -89,7 +89,12 @@ class LLMClient:
         return self._spent_usd
 
     def complete(self, role: Role, messages: list[Message], max_tokens: int | None = None) -> CallResult:
-        """One call for `role`. `max_tokens` overrides the role's setting (for tiny check calls)."""
+        """One call for `role`. `max_tokens` can lower the role's limit (for tiny check calls), never raise it."""
+        limit = self._config.max_tokens_for(role)
+        if max_tokens is not None:
+            if max_tokens < 1:
+                raise ValueError(f"max_tokens must be at least 1, got {max_tokens}")
+            limit = min(max_tokens, limit)
         model = self._config.model_for(role)
         price = self._config.prices_usd_per_mtok.get(model)
         if price is None:
@@ -104,14 +109,16 @@ class LLMClient:
             model=model,
             messages=tuple(messages),
             temperature=self._config.temperature_for(role),
-            max_tokens=max_tokens or self._config.max_tokens_for(role),
+            max_tokens=limit,
         )
         start = time.monotonic()
         try:
             reply = self._provider.complete(request)
         except Exception as e:
+            latency_ms = round((time.monotonic() - start) * 1000)
+            error = f"{type(e).__name__}: {e}"[:200]  # short: a provider error must not copy prompt text here
             with self._lock:
-                self._log({"role": role, "requested_model": model, "error": f"{type(e).__name__}: {e}"})
+                self._log({"role": role, "requested_model": model, "latency_ms": latency_ms, "error": error})
             raise
         result = CallResult(
             text=reply.text,
@@ -209,4 +216,10 @@ def real_provider(config: Config) -> OpenAIProvider:
     api_key = os.environ.get(config.provider.api_key_env)
     if not api_key:
         raise BenchError(f"set {config.provider.api_key_env} to call the real provider")
+    free = config.zero_priced_models()
+    if free:
+        raise BenchError(
+            f"price is 0 in and out for {', '.join(free)}: spend would never grow and the cap would never fire. "
+            "Copy the real prices into prices_usd_per_mtok."
+        )
     return OpenAIProvider(config.provider.base_url, api_key)
