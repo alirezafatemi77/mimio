@@ -15,7 +15,7 @@ from typing import Any, Literal, Protocol, cast
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from bench.config import ROLES, Config, Role
 from bench.errors import BenchError, exception_text
@@ -85,9 +85,61 @@ def read_cost(cost_file: Path) -> dict[str, Any]:
     return data
 
 
-def read_spent(cost_file: Path) -> dict[str, RoleSpend]:
-    """The totals by role in a cost.json, for a later command to carry on from."""
-    return {role: RoleSpend.model_validate(spend) for role, spend in read_cost(cost_file).get("by_role", {}).items()}
+class SpendUnknown(BenchError):
+    """A run's spend so far can't be reconstructed, so no further API call may be made (fail closed)."""
+
+
+class _LoggedCall(BaseModel):
+    role: Role
+    tokens_in: int = Field(default=0, ge=0)
+    tokens_out: int = Field(default=0, ge=0)
+    cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    error: str | None = None
+
+
+def recover_spent(calls_log: Path, cost_file: Path) -> dict[Role, RoleSpend]:
+    """A run's spend so far, for a later command to carry on from under the same cap.
+
+    Rebuilt from calls.jsonl, which gets each call's line before cost.json is rewritten, so the log is
+    never behind. cost.json is only a cross-check: it may lag after a crash, be missing or be malformed.
+    Fails closed (`SpendUnknown`) rather than undercount: an unreadable log line (a call whose cost is
+    unknown), a missing log for a run that made calls, or cost.json showing more than the log (lost lines).
+    """
+    on_record: dict[str, RoleSpend] = {}
+    try:
+        on_record = {role: RoleSpend.model_validate(s) for role, s in read_cost(cost_file).get("by_role", {}).items()}
+    except (ValidationError, AttributeError, TypeError):
+        on_record = {}  # malformed cost.json: the log decides
+    if not calls_log.is_file():
+        if on_record and all(spend.calls == 0 for spend in on_record.values()):
+            return {role: RoleSpend() for role in ROLES}  # cost.json says no call was ever made
+        raise SpendUnknown(f"{calls_log} is missing, so this run's spend can't be reconstructed. No API calls were made.")
+
+    logged = {role: RoleSpend() for role in ROLES}
+    for n, line in enumerate(calls_log.read_text(encoding="utf-8").splitlines(), 1):
+        try:
+            call = _LoggedCall.model_validate_json(line)
+            if call.error is None and call.cost_usd is None:
+                raise ValueError("a successful call without cost_usd")
+        except (ValidationError, ValueError):
+            raise SpendUnknown(
+                f"{calls_log} line {n} can't be read, so the cost of that call is unknown and this run's spend "
+                "can't be reconstructed. No API calls were made."
+            ) from None
+        spend = logged[call.role]
+        spend.calls += 1  # a failed call is a call, with no usage
+        spend.tokens_in += call.tokens_in
+        spend.tokens_out += call.tokens_out
+        spend.cost_usd += call.cost_usd or 0.0
+
+    for role, log in logged.items():
+        recorded = on_record.get(role)
+        if recorded is not None and (recorded.calls > log.calls or recorded.cost_usd > log.cost_usd + 1e-9):
+            raise SpendUnknown(
+                f"cost.json shows more {role} spend than calls.jsonl, so log lines may be lost and this run's "
+                "spend can't be reconstructed. No API calls were made."
+            )
+    return logged
 
 
 class BudgetExhausted(BenchError):
@@ -109,7 +161,7 @@ class LLMClient:
         provider: Provider,
         calls_log: Path | None,
         cost_file: Path | None = None,
-        spent: Mapping[str, RoleSpend] | None = None,
+        spent: Mapping[Role, RoleSpend] | None = None,
     ) -> None:
         """`spent` carries on from an earlier command's totals (e.g. `bench judge` after `bench run`)."""
         self._config = config

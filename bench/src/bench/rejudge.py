@@ -1,32 +1,34 @@
-"""`bench judge <run_dir>`: judge a run's finished conversations again or for the first time (bench spec §13, §15).
+"""`bench judge <run_dir>`: judge a run's finished conversations that have no current judgement (bench spec §13, §15).
 
-Plays no new conversation. Uses the persona files the run saved, and the prompts and rubric at the
-run's recorded versions (or a new rubric, with `--all`). Spend carries on from the run's cost.json,
-under the run's cap.
+Plays no new conversation. Uses the persona files the run saved, and the prompts and rubric at the run's
+recorded versions. `--all` starts a new judging round first (see `RunRecord`), so every conversation is
+judged again; if that is interrupted, a plain `bench judge` resumes it. Spend carries on from the run's
+own record of it (`recover_spent`), under the run's cap.
 """
 
 import threading
 
 from bench.judge import Judge, load_judge_prompts
-from bench.llm import LLMClient, Provider, read_spent
+from bench.llm import LLMClient, Provider, recover_spent
 from bench.parallel import raise_if_failed, run_in_parallel
 from bench.rubric import load_rubric, rubric_path
 from bench.run_folder import RunFolder, RunRecord, RunSummary, Slot
 
-def judge_run(folder: RunFolder, record: RunRecord, provider: Provider, rejudge_all: bool) -> RunSummary:
-    """Judge finished conversations not yet judged under the run's rubric and prompts (all, with `rejudge_all`)."""
+def judge_run(folder: RunFolder, record: RunRecord, provider: Provider) -> RunSummary:
+    """Judge every finished conversation without a current judgement (this round, these versions)."""
     root = folder.path.parent.parent  # the bench folder: runs/<run> sits inside it
     config = record.config
     personas = folder.personas(record.personas)
-    client = LLMClient(config, provider, folder.calls_log, folder.cost_file, spent=read_spent(folder.cost_file))
+    spent = recover_spent(folder.calls_log, folder.cost_file)  # fails closed before any API call
+    client = LLMClient(config, provider, folder.calls_log, folder.cost_file, spent=spent)
     failures: list[str] = []
     try:
         rubric = load_rubric(rubric_path(root, config.rubric))
-        judge = Judge(client, rubric, load_judge_prompts(root, config.prompts.judge), config.rubric, config.prompts.judge)
+        judge = Judge(client, rubric, load_judge_prompts(root, config.prompts.judge), record.judgement_stamp())
         todo = [
             slot
             for slot in record.planned()
-            if folder.conversation_status(slot) == "complete" and (rejudge_all or not folder.is_judged(slot, record))
+            if folder.conversation_status(slot) == "complete" and not folder.is_judged(slot, record)
         ]
         stop = threading.Event()
 
@@ -38,5 +40,5 @@ def judge_run(folder: RunFolder, record: RunRecord, provider: Provider, rejudge_
     finally:
         summary = folder.status(record)
         client.finish(summary.status)
-    raise_if_failed(failures, f"judging stopped. {summary.describe()} First failure")
+    raise_if_failed(failures, f"judging stopped. {summary.describe()} Run `bench judge` (without --all) to resume. First failure")
     return summary

@@ -246,3 +246,118 @@ def yaml_load(path: Path) -> dict[str, Any]:
 
     data: dict[str, Any] = yaml.safe_load(path.read_text())
     return data
+
+
+# --- Codex review: interrupted re-judging --------------------------------------------
+
+
+def breaks_after(conversations: int) -> tuple[Any, list[int]]:
+    calls: list[int] = []
+    per_conversation = 6  # p07: 4 always-items, expected lines, fidelity
+
+    def judge(request: ProviderRequest) -> str:
+        calls.append(1)
+        if len(calls) > conversations * per_conversation:
+            raise RuntimeError("judge provider down")
+        return good_judge(request)
+
+    return judge, calls
+
+
+def test_an_interrupted_re_judge_under_the_same_rubric_keeps_the_run_incomplete(
+    bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    edit_config(lambda c: c["run"].update(concurrency=1))
+    run_dir = finished_run(bench_root)  # 2 conversations, judged
+    judge, _ = breaks_after(conversations=1)
+
+    code = main(["judge", str(run_dir), "--all"], provider=FakeProvider({"judge": judge}))
+
+    assert code != 0
+    # one conversation was re-judged; the other still has its old judgement, which must not count
+    assert cost(run_dir)["status"] == "incomplete"
+    out = capsys.readouterr()
+    assert "1 awaiting re-judging" in out.err + out.out
+
+
+def test_an_interrupted_re_judge_resumes_without_repeating_work(bench_root: Path, edit_config: EditConfig) -> None:
+    edit_config(lambda c: c["run"].update(concurrency=1))
+    run_dir = finished_run(bench_root)
+    judge, _ = breaks_after(conversations=1)
+    main(["judge", str(run_dir), "--all"], provider=FakeProvider({"judge": judge}))
+
+    resume = FakeProvider({"judge": good_judge})
+    code = main(["judge", str(run_dir)], provider=resume)  # plain `bench judge` finishes the re-judge
+
+    assert code == 0
+    assert len(resume.requests) == 6  # only the conversation still awaiting re-judging
+    assert cost(run_dir)["status"] == "complete"
+
+
+# --- Codex review: recovering spend after a crash --------------------------------------
+
+
+def priced_finished_run(root: Path, edit_config: EditConfig) -> tuple[Path, float]:
+    def priced(c: dict[str, Any]) -> None:
+        c["prices_usd_per_mtok"]["<agent-model-id>"] = {"in": 0.0, "out": 1000.0}  # "a b" = $0.002 a call
+        c["prices_usd_per_mtok"]["<judge-model-id>"] = {"in": 0.0, "out": 1000.0}
+
+    edit_config(priced)
+    code, run_dir = run(root, FakeProvider({"user_sim": lambda r: "bye <<END>>", "agent": lambda r: "a b", "judge": good_judge}), "--personas", "p07", "--runs", "1")
+    assert code == 0
+    logged = sum(c.get("cost_usd", 0) for c in read_jsonl(run_dir / "calls.jsonl"))
+    assert logged > 0
+    return run_dir, logged
+
+
+def judge_again_with_cap_just_above(run_dir: Path, spent: float) -> tuple[int, FakeProvider]:
+    # A cap just above what the run already spent: one more judge call must be refused if spend is known.
+    provider = FakeProvider({"judge": lambda r: good_judge(r) + " " + " ".join(["note"] * 50)})
+    code = main(["judge", str(run_dir), "--all", "--force", "--max-cost-usd", f"{spent + 0.0001:.6f}"], provider=provider)
+    return code, provider
+
+
+@pytest.mark.parametrize("damage", ["missing", "malformed", "behind"])
+def test_spend_is_recovered_from_the_call_log(
+    bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str], damage: str
+) -> None:
+    run_dir, logged = priced_finished_run(bench_root, edit_config)
+    cost_file = run_dir / "cost.json"
+    if damage == "missing":
+        cost_file.unlink()
+    elif damage == "malformed":
+        cost_file.write_text('{"status": "runn')
+    else:  # a crash after a call was logged but before cost.json caught up
+        data = cost(run_dir)
+        data["by_role"]["judge"] = {"calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0}
+        data["spent_usd"] = data["by_role"]["agent"]["cost_usd"]
+        cost_file.write_text(json.dumps(data))
+
+    code, provider = judge_again_with_cap_just_above(run_dir, logged)
+
+    assert code != 0
+    assert "spending cap" in capsys.readouterr().err
+    assert len(provider.requests) <= 1  # the recovered spend counts: at most the one call already admitted
+    assert cost(run_dir)["spent_usd"] >= logged  # never reset to less than the log shows
+
+
+@pytest.mark.parametrize("damage", ["half_line", "log_missing", "log_behind"])
+def test_spend_that_cannot_be_reconstructed_fails_closed(
+    bench_root: Path, edit_config: EditConfig, capsys: pytest.CaptureFixture[str], damage: str
+) -> None:
+    run_dir, _ = priced_finished_run(bench_root, edit_config)
+    log = run_dir / "calls.jsonl"
+    if damage == "half_line":  # a crash while a call was being logged: its cost is unknown
+        log.write_text(log.read_text() + '{"role": "judge", "cost_')
+    elif damage == "log_missing":
+        log.unlink()
+    else:  # cost.json shows more than the log: log lines were lost
+        lines = log.read_text().splitlines()
+        log.write_text("\n".join(lines[:-2]) + "\n")
+
+    provider = FakeProvider({"judge": good_judge})
+    code = main(["judge", str(run_dir), "--all", "--force", "--max-cost-usd", "100"], provider=provider)
+
+    assert code != 0
+    assert provider.requests == []  # fail closed: no API call at all
+    assert "spend" in capsys.readouterr().err.lower()

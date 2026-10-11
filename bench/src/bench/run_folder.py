@@ -39,11 +39,20 @@ class Slot(NamedTuple):
 
 
 class RunRecord(NamedTuple):
-    """What a run was asked to do: its resolved config and selection."""
+    """What a run was asked to do: its resolved config and selection, and its judging round.
+
+    `bench judge --all` starts a new round: judgements from earlier rounds then count as stale, so an
+    interrupted re-judge leaves the run incomplete, and a plain `bench judge` resumes it.
+    """
 
     config: Config
     agents: list[str]
     personas: list[str]
+    round: int = 1
+
+    def judgement_stamp(self) -> dict[str, Any]:
+        """What every current judgement must record: the rubric, the judge prompts and the round."""
+        return {"rubric": self.config.rubric, "judge_prompts": self.config.prompts.judge, "round": self.round}
 
     def planned(self) -> list[Slot]:
         runs = self.config.run.runs_per_persona
@@ -54,14 +63,16 @@ class RunSummary(NamedTuple):
     status: RunStatus
     planned: int
     judged: int
-    unjudged: int  # finished, but not judged under the run's current rubric and judge prompts
+    unjudged: int  # finished, never judged
+    stale: int  # finished, judged in an earlier round or under other versions: awaiting re-judging
     truncated: int
     not_started: int
 
     def describe(self) -> str:
         return (
             f"Run status: {self.status}. {self.judged} of {self.planned} planned conversations judged; "
-            f"{self.unjudged} finished but unjudged, {self.truncated} truncated, {self.not_started} not started."
+            f"{self.unjudged} finished but unjudged, {self.stale} awaiting re-judging, "
+            f"{self.truncated} truncated, {self.not_started} not started."
         )
 
 
@@ -94,7 +105,15 @@ class RunFolder:
 
     def write_record(self, record: RunRecord, label: str) -> None:
         selection = {"agents": record.agents, "personas": record.personas, "label": label}
-        self._write_yaml({"git": git_state(), "selection": selection, "config": _dump(record.config), "judging": []})
+        self._write_yaml(
+            {
+                "git": git_state(),
+                "selection": selection,
+                "config": _dump(record.config),
+                "judgement_round": record.round,
+                "judging": [],
+            }
+        )
 
     def load_record(self) -> RunRecord:
         saved = self._read_yaml()
@@ -102,12 +121,15 @@ class RunFolder:
             config = Config.model_validate(saved["config"])
         except ValidationError as e:
             raise BenchError(f"{self.config_file}: {exception_text(e, limit=300)}") from None
-        return RunRecord(config, saved["selection"]["agents"], saved["selection"]["personas"])
+        return RunRecord(
+            config, saved["selection"]["agents"], saved["selection"]["personas"], saved.get("judgement_round", 1)
+        )
 
     def log_judging(self, record: RunRecord, rejudge_all: bool) -> None:
-        """Save the record's (possibly changed) config, and note that a judge command ran."""
+        """Save the record's (possibly changed) config and round, and note that a judge command ran."""
         saved = self._read_yaml()
         saved["config"] = _dump(record.config)
+        saved["judgement_round"] = record.round
         saved.setdefault("judging", []).append(
             {
                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -115,6 +137,7 @@ class RunFolder:
                 "rubric": record.config.rubric,
                 "judge_prompts": record.config.prompts.judge,
                 "all": rejudge_all,
+                "round": record.round,
                 "max_cost_usd": record.config.run.max_cost_usd,
             }
         )
@@ -148,25 +171,29 @@ class RunFolder:
             return "truncated"
         return "complete" if last.get("type") == "end" and last.get("status") == "complete" else "truncated"
 
-    def is_judged(self, slot: Slot, record: RunRecord) -> bool:
-        """Judged under the run's current rubric and judge prompts (a judgement under others is stale)."""
+    def judgement_state(self, slot: Slot, record: RunRecord) -> Literal["current", "stale", "none"]:
+        """current: judged in this round under the run's rubric and prompts. stale: an older judgement."""
         path = self.judgement(slot)
         if not path.is_file():
-            return False
+            return "none"
         try:
             judgement = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
-            return False
-        config = record.config
-        return bool(judgement.get("rubric") == config.rubric and judgement.get("judge_prompts") == config.prompts.judge)
+            return "stale"
+        stamp = record.judgement_stamp()
+        return "current" if all(judgement.get(key) == value for key, value in stamp.items()) else "stale"
+
+    def is_judged(self, slot: Slot, record: RunRecord) -> bool:
+        return self.judgement_state(slot, record) == "current"
 
     def status(self, record: RunRecord) -> RunSummary:
         """§13: complete only when every planned conversation finished and was judged; missing scores count."""
-        counts = {"judged": 0, "unjudged": 0, "truncated": 0, "not_started": 0}
+        counts = {"judged": 0, "unjudged": 0, "stale": 0, "truncated": 0, "not_started": 0}
         for slot in record.planned():
             status = self.conversation_status(slot)
             if status == "complete":
-                counts["judged" if self.is_judged(slot, record) else "unjudged"] += 1
+                state = self.judgement_state(slot, record)
+                counts[{"current": "judged", "stale": "stale", "none": "unjudged"}[state]] += 1
             else:
                 counts[status] += 1
         planned = len(record.planned())

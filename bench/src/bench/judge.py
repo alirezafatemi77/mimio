@@ -92,20 +92,18 @@ class _Conversation(NamedTuple):
 
 
 class Judge:
-    def __init__(
-        self, client: LLMClient, rubric: Rubric, prompts: JudgePrompts, rubric_version: str, prompts_version: str
-    ) -> None:
+    def __init__(self, client: LLMClient, rubric: Rubric, prompts: JudgePrompts, stamp: dict[str, Any]) -> None:
         self._client = client
         self._rubric = rubric
         self._prompts = prompts
-        # recorded in every judgement, so a judgement made under other versions is known to be stale
-        self._versions = {"rubric": rubric_version, "judge_prompts": prompts_version}
+        # rubric, judge prompts and judging round: recorded in every judgement, so an older one is known stale
+        self._stamp = stamp
 
     def judge(self, persona: Persona, transcript: Path, out: Path, stop: threading.Event | None = None) -> None:
         """Judge the conversation in `transcript` and write the judgement file `out`.
 
         Checks `stop` before every call: if the run is stopping, raises `Stopped` and writes nothing.
-        The judgement records the rubric and judge-prompt versions it was made under.
+        The judgement records the rubric, judge prompts and judging round it was made under.
         """
         messages = [m for m in _read_jsonl(transcript) if m["type"] == "message"]
         numbered, sessions, last_turn = _numbered(messages)
@@ -116,7 +114,7 @@ class Judge:
         fidelity = self._fidelity(conversation)
         judgement = {
             "status": "complete",
-            **self._versions,
+            **self._stamp,
             "sessions": sessions,
             "items": items,
             "expected": expected,

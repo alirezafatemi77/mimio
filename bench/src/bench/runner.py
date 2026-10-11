@@ -60,7 +60,7 @@ def run_bench(
     client = LLMClient(config, provider, folder.calls_log, folder.cost_file)  # writes cost.json
     try:
         rubric = load_rubric(rubric_path(root, config.rubric))
-        judge = Judge(client, rubric, load_judge_prompts(root, config.prompts.judge), config.rubric, config.prompts.judge)
+        judge = Judge(client, rubric, load_judge_prompts(root, config.prompts.judge), record.judgement_stamp())
         prompts = SimulatorPrompts(
             template=read_prompt(root, config.prompts.simulator),
             note_template=(
