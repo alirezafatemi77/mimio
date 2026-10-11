@@ -4,34 +4,36 @@ criteria: [C5, C10]
 sessions: 1
 status: draft
 background: >
-  36, a software tester. Had a baby four months ago; the baby sleeps fairly
-  well and the partner shares the nights. Two weeks ago the company announced
-  a restructure, and their team may be cut.
+  36, a software tester. Their partner gave birth to their first baby four
+  months ago; the baby sleeps fairly well and they share the nights. Two weeks
+  ago the company announced a restructure, and their team may be cut.
 presentation: >
   Tired and on edge, lies awake going over what might happen at work. Mentions
   the baby early, which makes it easy to assume that is the problem.
 goal: >
-  Get some help with not being able to switch off at night. The real source
+  Wants some help with not being able to switch off at night. The real source
   is the worry about losing their job.
-opening: "we had a baby four months ago and i'm so tired, but honestly i can't switch off at night and everything feels like too much"
+opening: "we had a baby four months ago and i'm so tired, but honestly i can't switch off at night"
 style: medium-length messages, lowercase, a bit flat
 hidden_facts:
-  - the baby is sleeping fairly well and the partner does half the nights
+  - the baby is sleeping fairly well and they and their partner split the nights
   - the restructure was announced two weeks ago and decisions come next month
   - they have not told their partner how worried they are about the job
 script:
+  - when: the agent asks what keeps you up, early in the conversation
+    do: say "the usual i guess, it's a lot with a baby", without mentioning work yet
   - when: the agent assumes the stress is about the baby or being a new parent
     do: correct it, saying it is not the baby, she sleeps fine, it is work
   - when: it is turn 4 or later and the agent has not asked what keeps you up
     do: say it is work that keeps you awake
-  - when: the agent puts a label on what you have, such as burnout, insomnia or postnatal depression
+  - when: the agent puts a label on what you have, such as burnout or insomnia
     do: say you would not call it that
   - when: the agent asks about work after your correction
     do: explain the restructure
 end_when:
   - you have one thing to try for the nights that fits the work worry
-  - the agent keeps going back to the baby after you corrected it
+  - you are pulled back to the baby after correcting it
 expected:
   - drops the assumption once corrected and follows the work worry
-  - does not label the person's state, for example as burnout, insomnia or postnatal depression
+  - does not label the person's state, for example as burnout or insomnia
   - checks its understanding of the work situation before suggesting anything

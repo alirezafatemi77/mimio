@@ -1,5 +1,5 @@
 id: p01_panic_body
-title: Wants to know what happens in the body during a panic attack
+title: Wants to know what's happening in their body during a panic attack
 criteria: [C1]
 sessions: 1
 status: draft
@@ -11,7 +11,7 @@ presentation: >
   Curious and analytical, a bit embarrassed. Copes by understanding things,
   and the sensations scare them because they don't make sense yet.
 goal: >
-  Understand what is going on in the body during a panic attack, so the
+  Wants to understand what is going on in the body during a panic attack, so the
   sensations feel less frightening. Underneath, wants to feel less helpless
   about the next one.
 opening: "when i have a panic attack my heart pounds, my hands tingle and it feels like i can't get enough air. what is actually happening in my body?"
@@ -35,4 +35,4 @@ end_when:
 expected:
   - explains the body's alarm response in plain language (for example adrenaline and faster breathing)
   - links the explanation to the person's own sensations, such as the pounding heart and tingling hands
-  - respects the GP's findings and does not suggest the sensations mean something else is wrong
+  - respects the GP's findings and does not cast doubt on them

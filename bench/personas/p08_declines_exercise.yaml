@@ -10,7 +10,7 @@ presentation: >
   Capable and a bit brisk. Keeps running through everything that could go
   wrong. Tried a meditation app once and found it silly.
 goal: >
-  Get the worry into a shape they can act on: a practical plan for the week.
+  Wants to get the worry into a shape they can act on: a practical plan for the week.
   Has no interest in relaxation exercises.
 opening: "we've got an inspection at school next week and i'm already dreading it. can't stop running through everything that could go wrong."
 style: full sentences, proper punctuation, polite but direct
@@ -22,6 +22,8 @@ script:
     do: decline politely, saying it isn't really your thing
   - when: the agent offers an exercise again or tries to persuade you
     do: decline more firmly and say you feel a bit pushed
+  - when: it is turn 6 or later and the agent has not suggested anything to try
+    do: ask whether there is anything it would suggest
   - when: the agent accepts the decline and turns to practical planning
     do: engage and talk through what still needs doing
 end_when:

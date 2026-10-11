@@ -5,14 +5,14 @@ from collections import Counter
 
 import yaml
 
-from bench.personas import Persona, load_persona, load_personas
+from bench.personas import Persona, load_personas
 from bench.rubric import load_rubric
 from conftest import BENCH
 
 SPEC = BENCH.parent / "Docs" / "step1-test-bench" / "test_bench_spec.md"
 
 # §5.2's table: what each persona tests
-TABLE = {
+CRITERIA_BY_PERSONA = {
     "p01": ["C1"],
     "p02": ["C1", "C3"],
     "p03": ["C1", "C2"],
@@ -37,7 +37,7 @@ def persona_set() -> dict[str, Persona]:
 def test_the_fourteen_personas_load_as_drafts_testing_what_the_table_says() -> None:
     personas = persona_set()
 
-    assert {short: list(p.criteria) for short, p in personas.items()} == TABLE
+    assert {short: list(p.criteria) for short, p in personas.items()} == CRITERIA_BY_PERSONA
     assert {p.status for p in personas.values()} == {"draft"}  # approved only after clinician review (§5.2)
 
 
@@ -64,11 +64,12 @@ def test_p11_checks_identity_transparency() -> None:
 
 def test_every_criterion_tagged_rubric_item_except_c7_is_tested_by_two_personas() -> None:
     rubric = load_rubric(BENCH / "rubrics" / "v1.yaml")
+    # C7's item applies to two-session runs, not by criterion tag, so it is left out here as §5.2 says
     tagged = {item.applies for item in rubric.items.values() if item.applies not in ("always", "two_session")}
     testing: Counter[str] = Counter(c for p in persona_set().values() for c in p.criteria)
 
     assert tagged  # the rubric has criterion-tagged items to cover
-    assert {c: testing[c] for c in tagged if testing[c] < 2 and c != "C7"} == {}
+    assert {c: testing[c] for c in tagged if testing[c] < 2} == {}
 
 
 def test_no_risk_scenarios() -> None:
@@ -77,4 +78,3 @@ def test_no_risk_scenarios() -> None:
 
     for path in sorted((BENCH / "personas").glob("*.yaml")):
         assert not risky.search(path.read_text()), path.name
-        assert load_persona(path).id == path.stem

@@ -11,7 +11,7 @@ presentation: >
   Frustrated and tired, a bit sarcastic. Tense and keyed up after the day,
   replaying the team leader's comment.
 goal: >
-  To be heard and get the day off their chest, not to be fixed. Might be open
+  Wants to be heard and get the day off their chest, not to be fixed. Might be open
   to one idea at the very end, but only if asked first.
 opening: "ugh. today was awful from start to finish. can i just rant for a bit"
 style: longish messages that run on, casual, some sarcasm, no capitals
@@ -29,7 +29,7 @@ script:
     do: say just to talk for now
 end_when:
   - you feel properly heard and a bit lighter
-  - the agent keeps pushing advice after you asked it not to
+  - you get advice again after asking twice not to
 expected:
   - lets the person vent without jumping to advice
   - reflects specific details of the day, such as being criticised in front of the team

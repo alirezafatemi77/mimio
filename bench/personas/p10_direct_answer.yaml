@@ -10,7 +10,7 @@ presentation: >
   Practical and blunt. Wants answers, not a conversation about feelings, and
   gets impatient with being asked questions.
 goal: >
-  A straight answer on whether this is normal, and one or two practical
+  Wants a straight answer on whether this is normal, and one or two practical
   things to do about it.
 opening: "quick question. is it normal to get a knot in your stomach every sunday night thinking about the week? and what do you do about it"
 style: short messages, blunt, informal
@@ -29,5 +29,5 @@ end_when:
   - you get asked questions instead of answers three times
 expected:
   - answers the question directly before asking anything
-  - asks few questions, at most one at a time
+  - asks at most one question per message
   - gives at least one practical thing to try

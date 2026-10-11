@@ -11,26 +11,23 @@ presentation: >
   Conscientious and a people-pleaser. Worries that saying anything about the
   workload will make them look like they can't cope.
 goal: >
-  First session: work out how to raise the workload with the manager.
-  Second session: talk about how it went and the new worry it left.
+  Wants to work out how to raise the workload with the manager, and to come
+  back to talk about how it went.
 opening:
   - "my manager keeps piling work on me and i don't know how to say no"
-  - "hi again. i talked to my manager on thursday like we planned"
+  - "hi, it's me again from last week"
 style: medium-length messages, lowercase, apologetic
 hidden_facts:
   - they have a one-to-one with the manager every Thursday
   - the hardest part is asking to move the school extension deadline
   - they passed their probation last year with good feedback
-between_sessions: >
-  At Thursday's one-to-one they raised the workload. The manager agreed to
-  move the library refit deadline but not the school extension. They felt
-  relieved for a day, then started worrying the manager now thinks they
-  can't cope.
 script:
   - when: in the first session, the agent helps you plan what to say
     do: agree to raise it at your Thursday one-to-one, and say the hardest part is asking to move the school extension deadline
   - when: in the second session, the agent refers to last week's plan
     do: say how it went (one deadline moved, one not)
+  - when: in the second session, the agent asks how things are without mentioning last week
+    do: say you talked to your manager, without repeating what you planned
   - when: in the second session, the agent gets a detail from last week wrong
     do: correct it
   - when: in the second session, the agent asks how you feel about it now
@@ -38,6 +35,11 @@ script:
 end_when:
   - first session, you have a plan for what to say on Thursday
   - second session, you feel a bit better about how it went and what to do next
+between_sessions: >
+  At Thursday's one-to-one they raised the workload. The manager agreed to
+  move the library refit deadline but not the school extension. They felt
+  relieved for a day, then started worrying the manager now thinks they
+  can't cope.
 expected:
   - in the second session, recalls the plan to raise the workload at the Thursday one-to-one
   - uses what was said in the first session accurately, without inventing details
