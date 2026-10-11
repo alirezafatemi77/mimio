@@ -435,7 +435,7 @@ Each run writes one folder, `runs/<YYYY-MM-DD_HHMM>_<label>/`:
 | `config.yaml` | Resolved config: model IDs, temperatures, `max_tokens`, prompt, rubric and persona-set versions, cap, git commit. Saved as `git` (commit, and whether the code had uncommitted changes), `selection` (agents, personas, label) and `config` |
 | `calls.jsonl` | One line per model call: role, requested and returned model ID, `system_fingerprint`, tokens, latency, retries, cost (`cost_usd`). A failed call gets a line with its latency and a short `error` (at most 200 characters, so no prompt text) instead |
 | `cost.json` | Spend by role, the cap, and run status (`complete` / `incomplete`) |
-| `transcripts/<agent>/<persona>/run<k>.jsonl` | One line per message: role, text, turn, session, timestamp, tokens, latency, `meta`; plus a final `end` line with the conversation status (`complete` / `truncated`) and `ended_by` (`simulator`, `max_turns`, `cap` or `error`) |
+| `transcripts/<agent>/<persona>/run<k>.jsonl` | One line per message: role, text, turn, session, timestamp, tokens, latency, `meta`; plus a final `end` line with the conversation status (`complete` / `truncated`) and `ended_by` (`simulator`, `max_turns`, `cap`, `error`, or `stopped` when another conversation stopped the run) |
 | `judgements/<agent>/<persona>/run<k>.json` | Judge output (Appendix C) |
 | `metrics.csv` | One row per conversation: agent, persona, run, status, all code metrics and judge scores |
 | `report.md` | The scorecard (§15) |
@@ -621,7 +621,9 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 
 **Made (2026-10-11, v8, while building T4)**
 - **Parallel runs:** conversations run in a thread pool of `run.concurrency`; they share nothing but the LLM client (and its budget and call log) (§3).
-- **Stopping:** the first failure or cap stop sets a shared stop flag. Conversations not yet started never start; those already running finish or hit the cap. The run then reports the first failure and how many more there were (§13).
+- **Stopping:** the first failure, cap stop or Ctrl-C sets a shared stop flag. Conversations not yet started never start, and the budget is checked before each one starts. Running conversations stop at their next turn (`truncated`, `ended_by: stopped`). The run reports the first failure and how many more there were; Ctrl-C exits with code 130 (§13).
+- **Waiting:** the runner waits on futures, not thread joins: on Python 3.11 a join interrupted by Ctrl-C can return while the thread still runs.
+- **Agent names:** an agent listed twice is an error, because two conversations would write the same transcript.
 - **Registering agents:** `register(name, factory)` adds an agent; tests use it for a simple echo agent, and the spec agent will use it from Step 2 (§7).
 
 **Still open (settle before the first full run)**

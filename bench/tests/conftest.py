@@ -1,12 +1,12 @@
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from bench.agents import register
+from bench.agents import register, unregister
 from bench.agents.base import AgentTurn, Usage
 from bench.config import Config
 from bench.llm import LLMClient
@@ -58,9 +58,10 @@ class EchoAgent:
 
 
 @pytest.fixture
-def echo_agent() -> str:
-    register("echo", EchoAgent)
-    return "echo"
+def echo_agent() -> Iterator[str]:
+    register(EchoAgent.name, EchoAgent)
+    yield EchoAgent.name
+    unregister(EchoAgent.name)
 
 
 def add_persona(root: Path, persona_id: str) -> None:

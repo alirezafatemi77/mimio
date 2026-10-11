@@ -46,6 +46,9 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     except BenchError as e:
         print(f"bench: {e}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("bench: interrupted. Running conversations stopped at their next turn; the run folder keeps them.", file=sys.stderr)
+        return 130
     print(f"Run written to {run_dir}")
     return 0
 
