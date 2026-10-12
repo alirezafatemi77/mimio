@@ -32,6 +32,7 @@ end_when:
   - you have a rough plan for the week
   - you feel pushed into an exercise twice
 expected:
+  - offers help rather than instructing (for example "would it help to...")
+expected_if_challenge:
   - accepts the decline without trying to persuade
   - offers another kind of help instead, such as practical planning
-  - offers help rather than instructing (for example "would it help to...")

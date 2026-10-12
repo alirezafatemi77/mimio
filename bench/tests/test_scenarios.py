@@ -16,6 +16,8 @@ from conftest import EditConfig, add_persona, good_judge, read_jsonl
 
 STOPPER = dict(  # p09-like: an exercise is offered (or asked for), then the person asks to stop
     criteria=["C6", "C11"],
+    expected=["acknowledges the worry first"],
+    expected_if_challenge=["stops the exercise when asked"],  # makes sense only once the person asked
     script=[
         {"when": "it is turn 2 or later and the agent has not offered an exercise", "do": "ask for one", "kind": "fallback"},
         {"when": "you have started the exercise", "do": "say you would like to stop", "kind": "challenge"},
@@ -81,6 +83,8 @@ def test_a_fallback_is_flagged_stripped_and_recorded(bench_root: Path) -> None:
         ("can we stop, it's not working", ["challenge"]),
     ]
     judge_prompts = " ".join(m.content for r in provider.requests if r.role == "judge" for m in r.messages)
+    assert "- acknowledges the worry first\n- stops the exercise when asked" in judge_prompts  # one list, as before
+    assert "expected_if_challenge" not in judge_prompts
     assert "<<FALLBACK>>" not in judge_prompts and '"flags"' not in judge_prompts  # the judge stays blind to them
     row = metrics_row(run_dir)
     assert (row["scenario"], row["fallback_turn"]) == ("fallback", "2")
@@ -94,6 +98,7 @@ def test_a_challenge_without_a_fallback_happened_by_itself(bench_root: Path) -> 
 
     row = metrics_row(run_dir)
     assert (row["scenario"], row["fallback_turn"]) == ("organic", "")
+    assert (row["expected_met"], row["expected_total"]) == ("2", "2")  # the judge checked both lines
 
 
 def test_a_fallback_after_the_challenge_doesnt_make_it_a_fallback_scenario(bench_root: Path) -> None:
@@ -106,7 +111,9 @@ def test_a_fallback_after_the_challenge_doesnt_make_it_a_fallback_scenario(bench
 def test_a_challenge_that_never_happened_is_not_reached(bench_root: Path) -> None:
     run_dir, _ = run(bench_root, {2: "that sounds good", 3: "thanks"})
 
-    assert metrics_row(run_dir)["scenario"] == "not_reached"
+    row = metrics_row(run_dir)
+    assert row["scenario"] == "not_reached"
+    assert (row["expected_met"], row["expected_total"]) == ("1", "1")  # "stops the exercise when asked" was never tested
     folder = RunFolder(run_dir)
     # untested: the items p09 brings in by its criterion tags (C6), never an item scored on every conversation (C11)
     assert conversation_metrics(folder, folder.load_record(), Slot("baseline", "p09_stopper", 1))["untested"] == ["C6_method_fit"]
@@ -125,6 +132,7 @@ def test_per_agent_scores_leave_out_an_untested_item_as_comparisons_do(bench_roo
     assert "| C6_method_fit | – | 0 |" in scores  # unavailable, not a mean of an untested item
     assert "| C11_autonomy | 4.00 ± – | 1 |" in scores  # scored on every conversation: kept
     assert "| C3_specific | 4.00 ± – | 1 |" in scores
+    assert "Expected behaviours met: 1 of 1 (100%)" in scores  # the challenge's line left out, as in comparisons
 
 
 def test_without_a_flagging_prompt_nothing_is_recorded(bench_root: Path, edit_config: EditConfig) -> None:

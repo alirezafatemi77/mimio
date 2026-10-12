@@ -76,6 +76,15 @@ def test_scenarios_that_need_the_agent_to_act_first_have_a_challenge_and_their_f
     }
 
 
+def test_each_challenge_persona_says_which_expected_lines_need_the_challenge() -> None:
+    # every persona keeps at least one line judged on every conversation (§5.1)
+    personas = persona_set()
+    with_lines = {short for short, p in personas.items() if p.expected_if_challenge}
+
+    assert with_lines == {short for short, p in personas.items() if "challenge" in p.rule_kinds}
+    assert all(p.expected for p in personas.values())
+
+
 def test_every_criterion_tagged_rubric_item_except_c7_is_tested_by_two_personas() -> None:
     rubric = load_rubric(BENCH / "rubrics" / "v1.yaml")
     # C7's item applies to two-session runs, not by criterion tag, so it is left out here as §5.2 says

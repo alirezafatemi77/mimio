@@ -34,6 +34,10 @@ def judge_with(c3: list[int] | None = None, c8: int | None = None, fidelity: lis
 
 
 def run(root: Path, judge: Any, *args: str, concurrency: int = 1) -> tuple[int, Path]:
+    # one conversation at a time by default: judge_with hands out scores in call order
+    config = yaml.safe_load((root / "bench.yaml").read_text())
+    config["run"]["concurrency"] = concurrency
+    (root / "bench.yaml").write_text(yaml.safe_dump(config))
     provider = FakeProvider({"user_sim": lambda r: "ok, bye <<END>>", "agent": lambda r: "Hm. What helps?", "judge": judge})
     code = main(["run", "--config", str(root / "bench.yaml"), "--label", "test", *args], provider=provider)
     (run_dir,) = (root / "runs").glob("*_test")

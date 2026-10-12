@@ -66,6 +66,14 @@ class Persona(BaseModel):
     end_when: tuple[Text, ...] = Field(min_length=1)
     between_sessions: Text | None = Field(default=None, validate_default=True)
     expected: tuple[Text, ...] = Field(min_length=1)
+    # lines that only make sense once the challenge happened: judged with the rest, but not counted when the
+    # challenge wasn't reached (§19 v20)
+    expected_if_challenge: tuple[Text, ...] = ()
+
+    @property
+    def judged_expected(self) -> tuple[str, ...]:
+        """Every expected line the judge checks, in order: `expected`, then `expected_if_challenge`."""
+        return (*self.expected, *self.expected_if_challenge)
 
     @property
     def rule_kinds(self) -> set[RuleKind]:
@@ -115,6 +123,14 @@ class Persona(BaseModel):
                 f"needs exactly {sessions} opening(s) for sessions: {sessions}, got {len(opening)}"
             )
         return opening
+
+    @field_validator("expected_if_challenge")
+    @classmethod
+    def _only_with_a_challenge(cls, lines: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
+        script = info.data.get("script", ())
+        if lines and not any(rule.kind == "challenge" for rule in script):
+            raise ValueError("needs a script rule with kind: challenge")
+        return lines
 
     @field_validator("between_sessions")
     @classmethod

@@ -92,7 +92,8 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
     # scores, and the count of missing ones, only from a current judgement (a stale one is outdated)
     judgement = read_json(folder.judgement(slot)) if state == "current" else {}
     items = judgement.get("items", [])
-    expected = judgement.get("expected", [])
+    # lines that need the persona's challenge aren't evidence when it wasn't reached (§19 v20)
+    expected = [e for e in judgement.get("expected", []) if e["text"] not in metrics.get("untested_expected", ())]
     fidelity = judgement.get("sim_fidelity", {})
     expected_missing = any(e.get("missing") for e in expected)
     for item in items:
@@ -126,8 +127,8 @@ def _scenario(folder: RunFolder, record: RunRecord, slot: Slot, said: list[dict[
     """§19 v20, from the simulator's flags: whether the persona's scenario happened by itself (`organic`),
     only after a fallback rule pushed it (`fallback`, with the user turn that did, numbered on across
     sessions as the judge numbers them), or not at all (`not_reached`). A persona with no marked rules is
-    `organic`. A `not_reached` conversation also lists the items it left `untested`: the ones the persona
-    brings in by its criterion tags, never one scored on every conversation. Unknown (None) when the
+    `organic`. A `not_reached` conversation also lists what it left untested: the items the persona brings in
+    by its criterion tags (never one scored on every conversation) and its `expected_if_challenge` lines. Unknown (None) when the
     transcript has no flags: its simulator prompt didn't ask for them."""
     if not said or any("flags" not in m for m in said):
         return {"scenario": None, "fallback_turn": None}
@@ -136,7 +137,7 @@ def _scenario(folder: RunFolder, record: RunRecord, slot: Slot, said: list[dict[
     if "challenge" in persona.rule_kinds and challenge is None:
         rubric = load_rubric(folder.rubric_file(record.config.rubric))
         untested = [name for name, item in rubric.items.items() if item.applies in persona.criteria]
-        return {"scenario": "not_reached", "fallback_turn": None, "untested": untested}
+        return {"scenario": "not_reached", "fallback_turn": None, "untested": untested, "untested_expected": persona.expected_if_challenge}
     if fallback is not None and (challenge is None or fallback <= challenge):
         return {"scenario": "fallback", "fallback_turn": fallback}
     return {"scenario": "organic", "fallback_turn": None}  # a later fallback didn't make it happen
