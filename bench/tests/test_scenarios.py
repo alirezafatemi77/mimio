@@ -116,6 +116,17 @@ def test_a_challenge_that_never_happened_is_not_reached(bench_root: Path) -> Non
     assert "flagged by the simulator" in section  # the limitation is named
 
 
+def test_per_agent_scores_leave_out_an_untested_item_as_comparisons_do(bench_root: Path) -> None:
+    # Codex's case: p09's challenge never happened, so its C6 score isn't evidence anywhere in the report
+    run_dir, _ = run(bench_root, {2: "that sounds good", 3: "thanks"})
+
+    report = (run_dir / "report.md").read_text()
+    scores = report[report.index("## Scores: baseline"):report.index("### Code metrics: baseline")]
+    assert "| C6_method_fit | – | 0 |" in scores  # unavailable, not a mean of an untested item
+    assert "| C11_autonomy | 4.00 ± – | 1 |" in scores  # scored on every conversation: kept
+    assert "| C3_specific | 4.00 ± – | 1 |" in scores
+
+
 def test_without_a_flagging_prompt_nothing_is_recorded(bench_root: Path, edit_config: EditConfig) -> None:
     edit_config(lambda c: c["prompts"].update(simulator="simulator_v1"))
 

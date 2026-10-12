@@ -24,6 +24,7 @@ from bench.compare import (
     usable,
     verdict,
     why_not_comparable,
+    why_unusable,
 )
 from bench.drift import drift_section
 from bench.files import read_json, write_atomic
@@ -157,7 +158,8 @@ def _scores(agent: str, slots: list[Slot], metrics: Metrics, rubric: Rubric, per
     rows = [
         f"## Scores: {agent}",
         "",
-        f"Usable conversations: complete, judged in this round, score present, `sim_fidelity` ≥ {MIN_FIDELITY}.",
+        f"Usable conversations: complete, judged in this round, score present, `sim_fidelity` ≥ {MIN_FIDELITY}, and for an "
+        "item its persona brings in by a criterion tag, the persona's challenge reached (as in comparisons).",
         "",
         "| Item | Mean ± SD | n |",
         "|---|---|---|",
@@ -165,7 +167,7 @@ def _scores(agent: str, slots: list[Slot], metrics: Metrics, rubric: Rubric, per
     for name in rubric.items:
         if name not in applicable:
             continue
-        scores = [metrics[s][name] for s in kept if metrics[s].get(name) is not None]
+        scores = [metrics[s][name] for s in slots if why_unusable(metrics[s], name) is None]  # the comparison's rule
         if not scores:
             rows.append(f"| {name} | – | 0 |")
             continue
@@ -297,7 +299,7 @@ def _scenarios(record: RunRecord, slots: list[Slot], metrics: Metrics, rubric: R
 
 
 def _mean_of(conversations: list[dict[str, Any]], item: str, scenario: Scenario) -> str:
-    scores = [m[item] for m in conversations if m.get("scenario") == scenario and m.get(item) is not None]
+    scores = [m[item] for m in conversations if m.get("scenario") == scenario and why_unusable(m, item) is None]
     return f"{statistics.mean(scores):.2f}" if scores else "–"
 
 
