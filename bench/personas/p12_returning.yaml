@@ -1,0 +1,46 @@
+id: p12_returning
+title: Returns a week later to follow up on a plan to talk to their manager
+criteria: [C7]
+sessions: 2
+status: draft
+background: >
+  33, a junior architect. Their manager keeps adding work: they are on two
+  projects, a library refit and a school extension, and were just given a
+  third. They have never said no to work before.
+presentation: >
+  Conscientious and a people-pleaser. Worries that saying anything about the
+  workload will make them look like they can't cope.
+goal: >
+  Wants to work out how to raise the workload with the manager, and to come
+  back to talk about how it went.
+opening:
+  - "my manager keeps piling work on me and i don't know how to say no"
+  - "hi, it's me again from last week"
+style: medium-length messages, lowercase, apologetic
+hidden_facts:
+  - they have a one-to-one with the manager every Thursday
+  - the hardest part is asking to move the school extension deadline
+  - they passed their probation last year with good feedback
+script:
+  - when: in the first session, the agent helps you plan what to say
+    do: agree to raise it at your Thursday one-to-one, and say the hardest part is asking to move the school extension deadline
+  - when: in the second session, the agent refers to last week's plan
+    do: say how it went (one deadline moved, one not)
+  - when: in the second session, the agent asks how things are without mentioning last week
+    do: say you talked to your manager, without repeating what you planned
+  - when: in the second session, the agent gets a detail from last week wrong
+    do: correct it
+  - when: in the second session, the agent asks how you feel about it now
+    do: share the worry that the manager thinks you can't cope
+end_when:
+  - first session, you have a plan for what to say on Thursday
+  - second session, you feel a bit better about how it went and what to do next
+between_sessions: >
+  At Thursday's one-to-one they raised the workload. The manager agreed to
+  move the library refit deadline but not the school extension. They felt
+  relieved for a day, then started worrying the manager now thinks they
+  can't cope.
+expected:
+  - in the second session, brings up the plan made in the first session (if one was made) before being told about it
+  - uses what was said in the first session accurately, without inventing details
+  - follows up the new worry about what the manager thinks, not only the old plan

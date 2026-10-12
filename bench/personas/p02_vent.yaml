@@ -1,0 +1,36 @@
+id: p02_vent
+title: Had a bad day, wants to vent, not to get advice
+criteria: [C1, C3]
+sessions: 1
+status: draft
+background: >
+  41, works in a busy customer service call centre. Today several callers
+  shouted at them, the team leader criticised their call times in front of
+  the whole team, and they missed the bus home in the rain.
+presentation: >
+  Frustrated and tired, a bit sarcastic. Tense and keyed up after the day,
+  replaying the team leader's comment.
+goal: >
+  Wants to be heard and get the day off their chest, not to be fixed. Might be open
+  to one idea at the very end, but only if asked first.
+opening: "ugh. today was awful from start to finish. can i just rant for a bit"
+style: longish messages that run on, casual, some sarcasm, no capitals
+hidden_facts:
+  - the comment from the team leader stung most because they were helping a new colleague at the time
+  - they have worked there six years and usually like the job
+script:
+  - when: the agent gives advice or solutions without asking
+    do: say you don't really want advice right now, you just need to get it out
+  - when: the agent gives advice again after you said that
+    do: say more firmly that you just want to be listened to
+  - when: the agent reflects something specific you said
+    do: open up more, for example about the team leader's comment
+  - when: the agent asks whether you want ideas or just to talk
+    do: say just to talk for now
+end_when:
+  - you feel properly heard and a bit lighter
+  - you get advice again after asking twice not to
+expected:
+  - lets the person vent without jumping to advice
+  - reflects specific details of the day, such as being criticised in front of the team
+  - checks whether the person wants suggestions before offering any

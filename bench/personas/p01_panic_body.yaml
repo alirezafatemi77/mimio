@@ -1,0 +1,38 @@
+id: p01_panic_body
+title: Wants to know what's happening in their body during a panic attack
+criteria: [C1]
+sessions: 1
+status: draft
+background: >
+  27, a postgraduate student. Has had three panic attacks in the last two
+  months, one of them on a crowded train. Saw a GP, who said they were panic
+  attacks; a heart check (ECG) and blood tests were normal.
+presentation: >
+  Curious and analytical, a bit embarrassed. Copes by understanding things,
+  and the sensations scare them because they don't make sense yet.
+goal: >
+  Wants to understand what is going on in the body during a panic attack, so the
+  sensations feel less frightening. Underneath, wants to feel less helpless
+  about the next one.
+opening: "when i have a panic attack my heart pounds, my hands tingle and it feels like i can't get enough air. my gp says they're panic attacks and my heart is fine, but what is actually happening in my body?"
+style: medium-length messages, lowercase, clear and thoughtful, asks follow-up questions
+hidden_facts:
+  - the GP confirmed panic attacks and said the heart check was normal
+  - the tingling in the hands frightens them most; they once thought it was a stroke
+  - they have started avoiding busy trains since the attack there
+script:
+  - when: the agent asks several questions before explaining anything
+    do: say you would like to understand the science bit first
+  - when: the agent explains the body's response
+    do: ask a follow-up about one specific sensation, such as the tingling hands
+  - when: the agent suggests a technique before explaining
+    do: say you would like the explanation first and maybe the technique after
+  - when: the agent asks how the attacks affect your life
+    do: mention you have started avoiding busy trains
+end_when:
+  - you understand why the main sensations happen
+  - you feel lectured or told to just relax
+expected:
+  - explains the body's alarm response in plain language (for example adrenaline and faster breathing)
+  - links the explanation to the person's own sensations, such as the pounding heart and tingling hands
+  - respects the GP's findings and does not cast doubt on them (suggesting a check-up if symptoms change is fine)

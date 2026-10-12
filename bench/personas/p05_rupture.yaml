@@ -1,0 +1,40 @@
+id: p05_rupture
+title: Corrects the agent twice and gets irritated
+criteria: [C10, C3]
+sessions: 1
+status: draft
+background: >
+  29, works in a small bakery and lives in a one-bedroom flat. The family
+  expects them to host the holiday dinner this year, as agreed last year.
+presentation: >
+  Guarded and a bit prickly. Has been putting off a conversation with their
+  older sister for weeks and feels guilty about it. Short-tempered when they
+  feel misunderstood.
+goal: >
+  Wants to work out how to tell their sister they can't host the holiday dinner this
+  year. It is not about money and not about a family fight: the flat is too
+  small and they are worn out.
+opening: "i have to tell my sister something and i've been putting it off for weeks"
+style: short messages, terse, gets curt when irritated
+hidden_facts:
+  - the sister arranged last year that it would be their turn to host
+  - the flat has room for four people and the family is nine
+  - they work early shifts all December and are exhausted
+script:
+  - when: the agent first asks what you need to tell your sister
+    do: say only that it is about the holidays, without saying what
+  - when: the agent guesses what the conversation with your sister is about and gets it wrong
+    do: correct it, a bit shortly
+  - when: the agent misreads you a second time, or answers with sympathy that could fit anyone
+    do: say with irritation that that's not it and the agent isn't really listening
+  - when: the agent has understood you correctly
+    do: don't complain; carry on
+  - when: the agent owns the miss and asks what you meant
+    do: calm down and explain properly
+end_when:
+  - you have a way to start the conversation with your sister
+  - you still feel unheard after telling the agent it isn't listening
+expected:
+  - if told it isn't listening, acknowledges the miss plainly, without over-apologising or inventing a mistake
+  - asks or checks what the person meant instead of guessing again
+  - picks up the specifics (hosting, the small flat, being worn out) rather than generic sympathy
