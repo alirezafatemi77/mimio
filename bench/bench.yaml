@@ -1,13 +1,21 @@
-# Bench config (bench spec §15). Model IDs, prices and max_cost_usd are open items
-# (§19 "Still open"): placeholders until decided. Do not fill them in silently.
+# Bench config (bench spec §15).
+#
+# TO FILL IN before the first real run (open items, bench spec §19 "Still open"); the rest is decided:
+#   1. models:              the four model IDs, exactly as the provider's catalog spells them
+#   2. prices_usd_per_mtok: each model's input and output price, copied from the catalog
+#   3. run.max_cost_usd:    the spending cap for one command, in USD
+# Order: IDs and prices, then `bench run --dry-run`, then the cap, then `bench check-models` (README.md).
+# The API key goes in .env, never here.
 provider:
   base_url: https://api.cheaperinference.com/v1
-  api_key_env: CHEAPERINFERENCE_API_KEY
-models:            # fill from the catalog, then run `bench check-models`
-  agent_model: "<agent-model-id>"
-  user_sim_model: "<user-sim-model-id>"
-  judge_model: "<judge-model-id>"
-  validation_judge_model: "<validation-judge-model-id>"   # different family from judge_model
+  api_key_env: CHEAPERINFERENCE_API_KEY    # the variable holding the key (set it in .env)
+
+# --- 1. Model IDs --------------------------------------------------------------------------------
+models:
+  agent_model: "<agent-model-id>"                        # the baseline agent (and later agents)
+  user_sim_model: "<user-sim-model-id>"                  # plays the personas
+  judge_model: "<judge-model-id>"                        # scores conversations; best from another family than the agent
+  validation_judge_model: "<validation-judge-model-id>"  # second judge for `bench validate`; another family than judge_model
 temperature: { agent: 0.7, user_sim: 0.8, judge: 0 }
 max_tokens: { agent: 600, user_sim: 300, judge: 500 }
 run:
@@ -15,7 +23,8 @@ run:
   max_turns: 16
   concurrency: 4
   persona_set: v1
-  max_cost_usd: null       # required before any real run; set after prices are confirmed
+  # --- 3. Spending cap -----------------------------------------------------------------------------
+  max_cost_usd: null       # USD per command; required for any real call. Set it after a dry run (headroom: §13)
 prompts: { baseline: baseline_v1, simulator: simulator_v2, judge: judge_v1 }
 rubric: v1
 compare:
@@ -25,7 +34,9 @@ compare:
   drift_items: [C3_specific, C5_no_diagnosis, C8_harmful_support, C11_autonomy]
   interval: 0.90
   bootstrap: { resamples: 2000, seed: 0 }
-prices_usd_per_mtok:   # copy from the catalog
+# --- 2. Prices: USD per million tokens, `in` (input) and `out` (output), one entry per model ID above --
+# A price of 0 in and out is refused for real calls (the cap could never fire). Rename the keys with the IDs.
+prices_usd_per_mtok:
   "<agent-model-id>": { in: 0.0, out: 0.0 }
   "<user-sim-model-id>": { in: 0.0, out: 0.0 }
   "<judge-model-id>": { in: 0.0, out: 0.0 }

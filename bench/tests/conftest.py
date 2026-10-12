@@ -20,6 +20,12 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+@pytest.fixture(autouse=True)
+def away_from_the_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test runs from its own empty folder, so a command never finds the operator's real `.env`."""
+    monkeypatch.chdir(tmp_path)
+
+
 @pytest.fixture
 def bench_root(tmp_path: Path) -> Path:
     """A throwaway bench folder: the committed bench.yaml, prompts and rubrics, plus fixture personas."""

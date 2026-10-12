@@ -6,9 +6,10 @@ from pathlib import Path
 
 from bench.check_models import check_models
 from bench.compare import check_targets
-from bench.config import load_config
+from bench.config import Config, load_config
 from bench.dry_run import dry_run_report
 from bench.errors import BenchError
+from bench.env import load_env
 from bench.llm import Provider, real_provider
 from bench.rejudge import judge_run
 from bench.report import write_outputs
@@ -63,7 +64,7 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
             return 0
         if args.command == "validate":
             folder, record = _load_run_for_calls(args)
-            print(validate_run(folder, record, provider or real_provider(record.config)))
+            print(validate_run(folder, record, provider or _real_provider(record.config)))
             return 0
         if args.command == "report":
             folder = RunFolder(args.run_dir.resolve())
@@ -87,7 +88,7 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
                 resolved, personas, _ = resolve_selection(config, root, agents, persona_ids, args.runs)
                 print(dry_run_report(resolved, root, agents, personas))
                 return 0
-        provider = provider or real_provider(config)
+        provider = provider or _real_provider(config)
         if args.command == "check-models":
             passed, report = check_models(config, provider)
             print("\n".join(report))
@@ -136,7 +137,7 @@ def _judge(args: argparse.Namespace, provider: Provider | None) -> RunSummary:
         config = config.model_copy(update={"rubric": args.rubric})
     # --all starts a new judging round: every earlier judgement is then stale until judged again
     record = record._replace(config=config, round=record.round + 1 if args.rejudge_all else record.round)
-    provider = provider or real_provider(config)
+    provider = provider or _real_provider(config)
     if args.rejudge_all:  # the new round is judged under the rubric as it is now; a plain judge keeps its round's copy
         folder.snapshot_rubric(config.rubric)
     folder.log_judging(record, args.rejudge_all)
@@ -145,3 +146,9 @@ def _judge(args: argparse.Namespace, provider: Provider | None) -> RunSummary:
 
 def _split_names(value: str) -> list[str]:
     return [name.strip() for name in value.split(",") if name.strip()]
+
+
+def _real_provider(config: Config) -> Provider:
+    """The real provider, with settings such as the API key loaded from the nearest `.env` first."""
+    load_env(Path.cwd())
+    return real_provider(config)
