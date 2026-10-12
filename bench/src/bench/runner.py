@@ -154,7 +154,7 @@ def _play(
                     if sim.ended and not sim.text:
                         ended_by = "simulator"  # left without a last message
                         break
-                    write(_message(session, turn, "user", sim.text, sim.usage, {}))
+                    write(_message(session, turn, "user", sim.text, sim.usage, {}) | _flags(sim.flags))
                     conversation.append(("user", sim.text))
                     # The agent answers every message, the last one too, so any agent with memory has the
                     # whole session (§8: the full session-1 transcript in session 2).
@@ -178,6 +178,11 @@ def _play(
             raise
         write({"type": "end", "status": "complete", "ended_by": ended_by})
     return True
+
+
+def _flags(flags: tuple[str, ...] | None) -> dict[str, Any]:
+    """A user message's flags: the marked rules it acted on. Left out when the prompt doesn't ask for them."""
+    return {} if flags is None else {"flags": list(flags)}
 
 
 def _message(session: int, turn: int, role: str, text: str, usage: Usage, meta: dict[str, Any]) -> dict[str, Any]:

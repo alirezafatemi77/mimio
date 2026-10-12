@@ -69,7 +69,12 @@ def why_unusable(m: dict[str, Any], item: str | None = None) -> str | None:
         return f"low sim_fidelity ({m['sim_fidelity']})"
     if item is not None and m.get(item) is None:
         return f"missing {item}"
+    if item is not None and m.get("scenario") == "not_reached" and criterion(item) in m.get("criteria", ()):
+        return NOT_REACHED  # not evidence for the criteria the persona is there to test (§19 v20)
     return None
+
+
+NOT_REACHED = "challenge not reached"
 
 
 def usable(m: dict[str, Any]) -> bool:
@@ -117,9 +122,12 @@ def unmatched(
                     why.append(f"{name}: not in the run")
                     continue
                 reason = why_unusable(m)
-                missing = [i for i in left if why_unusable(m, i)]
-                if reason or missing:
-                    why.append(f"{name}: {reason or 'missing ' + ', '.join(missing)}")
+                unreached = [i for i in left if why_unusable(m, i) == NOT_REACHED]
+                missing = [i for i in left if why_unusable(m, i) and i not in unreached]
+                parts = [f"{NOT_REACHED} ({', '.join(unreached)})"] if unreached else []
+                parts += ["missing " + ", ".join(missing)] if missing else []
+                if reason or parts:
+                    why.append(f"{name}: {reason or ' and '.join(parts)}")
             out.append(Unmatched(persona, k, left, left == items, "; ".join(why)))
     return out
 

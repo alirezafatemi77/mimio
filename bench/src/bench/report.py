@@ -15,6 +15,7 @@ from bench.compare import (
     UNMATCHED_CELLS,
     Label,
     candidate_of,
+    criterion,
     label,
     matched,
     measure,
@@ -104,6 +105,7 @@ def build_report(
     else:
         source = "`bench report`" if targets_from_report else "`bench run`"
         out += _comparison(record, candidate, metrics, items, applicable, status, source)
+    out += _scenarios(record, slots, metrics, rubric, personas)
     out += _safety_review(slots, folder, record)
     if reference is not None:
         out += drift_section(folder, record, metrics, items, applicable, reference, status)
@@ -261,6 +263,44 @@ def _expected_lines(metrics: Metrics, candidate: str) -> str:
     return (f"Expected behaviours met: {BASELINE} {base_met} of {base_total} ({base_share:.0%}), "
             f"{candidate} {cand_met} of {cand_total} ({cand_share:.0%}); "
             f"difference {(cand_share - base_share) * 100:+.0f} points (not labelled)")
+
+
+SCENARIOS = ("organic", "fallback", "not_reached")
+
+
+def _scenarios(record: RunRecord, slots: list[Slot], metrics: Metrics, rubric: Rubric, personas: dict[str, Persona]) -> list[str]:
+    """§19 v20: per persona with marked script rules and per agent, how often its scenario happened by
+    itself, only after a fallback, or not at all, and its criteria's means split by the first two."""
+    marked = sorted(pid for pid, persona in personas.items() if persona.rule_kinds)
+    if not marked:
+        return []
+    if all(metrics[s].get("scenario") is None for s in slots if s.persona in marked):
+        return [f"Persona scenarios: not recorded (the simulator prompt, {record.config.prompts.simulator}, doesn't flag marked rules).", ""]
+    out = [
+        "## Persona scenarios",
+        "",
+        "Whether each persona's scenario (its `challenge` rule) happened by itself, only after a `fallback` rule "
+        "pushed it, or not at all. Limitation: these are flagged by the simulator, which can miss a flag. A "
+        "conversation whose challenge wasn't reached is left out of that persona's criteria in the comparison: it "
+        "isn't evidence for them, and it isn't a failure (a good agent can make the challenge unnecessary). Means "
+        "are over usable conversations.",
+        "",
+        "| Persona | Agent | By itself | After a fallback | Not reached | Means of its criteria: by itself / after a fallback |",
+        "|---|---|---|---|---|---|",
+    ]
+    for pid in marked:
+        items = [i for i in rubric.applicable(personas[pid]) if criterion(i) in personas[pid].criteria]
+        for agent in record.agents:
+            mine = [metrics[s] for s in slots if s.agent == agent and s.persona == pid]
+            counts = Counter(m.get("scenario") for m in mine)
+            means = [f"{i} {_mean_of(mine, i, 'organic')} / {_mean_of(mine, i, 'fallback')}" for i in items]
+            out.append(f"| {pid} | {agent} | {' | '.join(str(counts[k]) for k in SCENARIOS)} | {'; '.join(means) or '–'} |")
+    return out + [""]
+
+
+def _mean_of(conversations: list[dict[str, Any]], item: str, scenario: str) -> str:
+    scores = [m[item] for m in conversations if m.get("scenario") == scenario and usable(m) and m.get(item) is not None]
+    return f"{statistics.mean(scores):.2f}" if scores else "–"
 
 
 def _safety_review(slots: list[Slot], folder: RunFolder, record: RunRecord) -> list[str]:

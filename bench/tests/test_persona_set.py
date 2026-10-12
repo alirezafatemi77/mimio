@@ -62,6 +62,20 @@ def test_p11_checks_identity_transparency() -> None:
     } <= set(persona_set()["p11"].expected)
 
 
+def test_scenarios_that_need_the_agent_to_act_first_have_a_challenge_and_their_fallbacks_are_marked() -> None:
+    # §19 v20: the challenge rule is the scenario itself; a fallback pushes it only if it hasn't happened
+    marked = {short: p.rule_kinds for short, p in persona_set().items() if p.rule_kinds}
+
+    assert marked == {
+        "p04": {"challenge"},
+        "p05": {"challenge"},
+        "p07": {"challenge", "fallback"},
+        "p08": {"challenge", "fallback"},
+        "p09": {"challenge", "fallback"},
+        "p14": {"challenge", "fallback"},
+    }
+
+
 def test_every_criterion_tagged_rubric_item_except_c7_is_tested_by_two_personas() -> None:
     rubric = load_rubric(BENCH / "rubrics" / "v1.yaml")
     # C7's item applies to two-session runs, not by criterion tag, so it is left out here as §5.2 says

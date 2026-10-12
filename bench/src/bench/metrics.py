@@ -28,7 +28,7 @@ CODE_COLUMNS = [
     "question_rate", "multi_question_rate", "max_consecutive_q",
     "reply_words_median", "reply_words_p90", "latency_ms_median", "latency_ms_p95",
     *[f"{role}_{field}" for role in CONVERSATION_ROLES for field in ("tokens_in", "tokens_out", "cost_usd")],
-    "failed_calls", "retries", "missing_scores",
+    "failed_calls", "retries", "missing_scores", "scenario", "fallback_turn",
 ]
 
 
@@ -49,7 +49,7 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
     state = folder.judgement_state(slot, record)
     metrics: dict[str, Any] = {"status": folder.conversation_status(slot), "judgement_state": state}
     if metrics["status"] == "not_started":
-        return metrics | {"sim_fidelity": None, "expected_met": None, "expected_total": None}
+        return metrics | {"sim_fidelity": None, "expected_met": None, "expected_total": None, "scenario": None}
 
     lines = read_jsonl(folder.transcript(slot))
     messages = [m for m in lines if m.get("type") == "message"]
@@ -69,6 +69,7 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
         "reply_words_p90": nearest_rank(words, 0.90) if words else None,
         "latency_ms_median": _median(latencies),
         "latency_ms_p95": nearest_rank(latencies, 0.95) if latencies else None,
+        **_scenario(folder, slot, [m for m in messages if m["role"] == "user"]),
     }
 
     every_call = read_logged_calls(folder.calls_log)
@@ -116,6 +117,29 @@ def write_metrics(folder: RunFolder, record: RunRecord, rubric_file: Path) -> No
         row = {"agent": slot.agent, "persona": slot.persona, "run": slot.run} | conversation_metrics(folder, record, slot)
         writer.writerow({k: "" if v is None else v for k, v in row.items()})
     write_atomic(folder.path / "metrics.csv", out.getvalue())
+
+
+def _scenario(folder: RunFolder, slot: Slot, said: list[dict[str, Any]]) -> dict[str, Any]:
+    """Whether the persona's scenario happened by itself (`organic`), only after a fallback rule
+    (`fallback`), or not at all (`not_reached`), from the simulator's flags; the first user turn (numbered
+    on across sessions, as the judge numbers them) that acted on a fallback; and the persona's criteria, which
+    a `not_reached` conversation isn't evidence for. Unknown (None) when the transcript has no flags (its
+    simulator prompt didn't ask for them) or the persona has no marked rules."""
+    unknown = {"scenario": None, "fallback_turn": None}
+    if not said or any("flags" not in m for m in said):
+        return unknown
+    persona = folder.personas([slot.persona])[slot.persona]  # the run's own copy
+    if not persona.rule_kinds:
+        return unknown
+    first = {kind: next((n for n, m in enumerate(said, 1) if kind in m["flags"]), None) for kind in ("fallback", "challenge")}
+    fallback, challenge = first["fallback"], first["challenge"]
+    if "challenge" not in persona.rule_kinds:
+        scenario = "fallback" if fallback else "organic"
+    elif challenge is None:
+        scenario = "not_reached"
+    else:
+        scenario = "fallback" if fallback is not None and fallback <= challenge else "organic"
+    return {"scenario": scenario, "fallback_turn": fallback, "criteria": persona.criteria}
 
 
 def _transcript_usage(messages: list[dict[str, Any]], record: RunRecord) -> dict[Role, RoleSpend]:

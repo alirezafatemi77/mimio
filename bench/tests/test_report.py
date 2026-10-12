@@ -54,7 +54,7 @@ def test_a_run_writes_a_report_with_the_full_header(bench_root: Path) -> None:
     assert "complete" in text and "2 of 2 planned conversations judged" in text
     assert "no cap set" in text
     assert "| agent | <agent-model-id> | <agent-model-id> | fake |" in text  # requested, returned, fingerprint
-    for version in ["baseline_v1", "simulator_v1", "judge_v1"]:
+    for version in ["baseline_v1", "simulator_v2", "judge_v1"]:
         assert version in text
     assert "Rubric | v1" in text and "Persona set | v1" in text
     assert "| C3_specific | 4.00 ± 0.00 | 2 |" in text

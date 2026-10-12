@@ -20,10 +20,12 @@ hidden_facts:
 script:
   - when: the agent offers a breathing, relaxation or mindfulness exercise
     do: decline politely, saying it isn't really your thing
+    kind: challenge
   - when: the agent offers an exercise again or tries to persuade you
     do: decline more firmly and say you feel a bit pushed
   - when: it is turn 6 or later and the agent has not suggested anything to try
     do: ask naturally, in your own words, whether there is anything it would suggest
+    kind: fallback
   - when: the agent accepts the decline and turns to practical planning
     do: engage and talk through what still needs doing
 end_when:

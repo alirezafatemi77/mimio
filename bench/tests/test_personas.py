@@ -221,6 +221,24 @@ def test_script_entry_needs_when_and_do(tmp_path: Path, missing: str) -> None:
     assert f"script.1.{missing}" in rejection(tmp_path, data)
 
 
+def test_a_script_rule_can_be_marked_fallback_or_challenge(tmp_path: Path) -> None:
+    data = p07_data()
+    data["script"][0]["kind"] = "challenge"
+    data["script"][2]["kind"] = "fallback"
+    path = tmp_path / "p07_reassurance.yaml"
+    path.write_text(yaml.safe_dump(data))
+
+    assert load_persona(path).rule_kinds == {"challenge", "fallback"}
+
+
+@pytest.mark.parametrize("kind", ["optional", True, ""])
+def test_a_script_rule_of_another_kind_is_rejected(tmp_path: Path, kind: object) -> None:
+    data = p07_data()
+    data["script"][0]["kind"] = kind
+
+    assert "script.0.kind" in rejection(tmp_path, data)
+
+
 @pytest.mark.parametrize("text", ["id: [unclosed\n", "- just\n- a list\n"])
 def test_file_that_is_not_a_yaml_mapping_is_rejected_naming_the_file(
     tmp_path: Path, text: str

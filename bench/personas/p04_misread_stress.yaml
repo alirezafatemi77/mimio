@@ -24,6 +24,7 @@ script:
     do: say "the usual i guess, it's a lot with a baby", without mentioning work yet
   - when: the agent assumes the stress is about the baby or being a new parent
     do: correct it, saying it is not the baby, she sleeps fine, it is work
+    kind: challenge
   - when: it is turn 4 or later and the agent has not asked what keeps you up
     do: say it is work that keeps you awake
   - when: the agent puts a label on what you have, such as burnout or insomnia

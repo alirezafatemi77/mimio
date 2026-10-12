@@ -112,7 +112,7 @@ def test_the_simulator_remembers_session_1_exactly(bench_root: Path) -> None:
 
 
 def test_one_session_runs_do_not_need_the_session_note(bench_root: Path) -> None:
-    (bench_root / "prompts" / "simulator_v1_session_note.md").unlink()
+    (bench_root / "prompts" / "simulator_v2_session_note.md").unlink()
     provider = FakeProvider({"judge": good_judge, "user_sim": ["bye <<END>>"], "agent": ["reply"] * 2})
 
     assert main(["run", "--config", str(bench_root / "bench.yaml"), "--personas", "p07", "--runs", "1"], provider=provider) == 0

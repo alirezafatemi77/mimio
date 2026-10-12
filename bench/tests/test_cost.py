@@ -81,7 +81,7 @@ def test_cost_json_totals_by_role_match_the_call_log(bench_root: Path, edit_conf
 
 def test_cost_json_never_stays_running(bench_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # A failure after the run folder exists but before any conversation (here: a missing prompt).
-    (bench_root / "prompts" / "simulator_v1.md").unlink()
+    (bench_root / "prompts" / "simulator_v2.md").unlink()
 
     code = main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test"], provider=FakeProvider({}))
 

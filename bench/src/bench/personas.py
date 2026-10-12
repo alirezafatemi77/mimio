@@ -34,11 +34,18 @@ class PersonaError(BenchError):
     """A persona file or selection is invalid. The message names the file and field."""
 
 
+RuleKind = Literal["fallback", "challenge"]
+
+
 class ScriptRule(BaseModel):
+    """A `when` → `do` rule. A `fallback` rule makes the scenario happen when it hasn't by itself; a
+    `challenge` rule is the scenario itself (§19 v20). The simulator flags messages that act on either."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     when: Text
     do: Text
+    kind: RuleKind | None = None
 
 
 class Persona(BaseModel):
@@ -59,6 +66,11 @@ class Persona(BaseModel):
     end_when: tuple[Text, ...] = Field(min_length=1)
     between_sessions: Text | None = Field(default=None, validate_default=True)
     expected: tuple[Text, ...] = Field(min_length=1)
+
+    @property
+    def rule_kinds(self) -> set[RuleKind]:
+        """The kinds of marked rule in the script: what the simulator can flag for this persona."""
+        return {rule.kind for rule in self.script if rule.kind is not None}
 
     @property
     def short_id(self) -> str:
