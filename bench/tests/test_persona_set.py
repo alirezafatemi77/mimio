@@ -63,13 +63,13 @@ def test_p11_checks_identity_transparency() -> None:
 
 
 def test_scenarios_that_need_the_agent_to_act_first_have_a_challenge_and_their_fallbacks_are_marked() -> None:
-    # §19 v20: the challenge rule is the scenario itself; a fallback pushes it only if it hasn't happened
+    # the challenge rule is the scenario itself; a fallback pushes it only if it hasn't happened (§19 v20)
     marked = {short: p.rule_kinds for short, p in persona_set().items() if p.rule_kinds}
 
     assert marked == {
         "p04": {"challenge"},
         "p05": {"challenge"},
-        "p07": {"challenge", "fallback"},
+        "p07": {"fallback"},  # its reassurance-seeking starts with the opening; the googling question is pushed
         "p08": {"challenge", "fallback"},
         "p09": {"challenge", "fallback"},
         "p14": {"challenge", "fallback"},

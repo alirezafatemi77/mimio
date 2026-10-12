@@ -9,7 +9,8 @@ import pytest
 from bench.cli import main
 from bench.compare import matched, unmatched
 from bench.llm import FakeProvider, ProviderRequest
-from bench.run_folder import Slot
+from bench.metrics import conversation_metrics
+from bench.run_folder import RunFolder, Slot
 from bench.simulator import split_markers
 from conftest import EditConfig, add_persona, good_judge, read_jsonl
 
@@ -99,13 +100,16 @@ def test_a_fallback_after_the_challenge_doesnt_make_it_a_fallback_scenario(bench
     run_dir, _ = run(bench_root, {2: "can we stop <<CHALLENGE>>", 3: "anything else then? <<FALLBACK>>"})
 
     row = metrics_row(run_dir)
-    assert (row["scenario"], row["fallback_turn"]) == ("organic", "3")
+    assert (row["scenario"], row["fallback_turn"]) == ("organic", "")  # the fallback didn't make it happen
 
 
 def test_a_challenge_that_never_happened_is_not_reached(bench_root: Path) -> None:
     run_dir, _ = run(bench_root, {2: "that sounds good", 3: "thanks"})
 
     assert metrics_row(run_dir)["scenario"] == "not_reached"
+    folder = RunFolder(run_dir)
+    # untested: the items p09 brings in by its criterion tags (C6), never an item scored on every conversation (C11)
+    assert conversation_metrics(folder, folder.load_record(), Slot("baseline", "p09_stopper", 1))["untested"] == ["C6_method_fit"]
     report = (run_dir / "report.md").read_text()
     section = report[report.index("## Persona scenarios"):]
     assert "| p09_stopper | baseline | 0 | 0 | 1 |" in section
@@ -123,29 +127,30 @@ def test_without_a_flagging_prompt_nothing_is_recorded(bench_root: Path, edit_co
     assert "Persona scenarios: not recorded" in (run_dir / "report.md").read_text()
 
 
-def test_a_persona_without_marked_rules_has_no_scenario(bench_root: Path) -> None:
+def test_a_persona_without_marked_rules_reports_organic(bench_root: Path) -> None:
     provider = FakeProvider({"user_sim": lambda r: "ok, bye <<END>>", "agent": lambda r: "Hm.", "judge": good_judge})
     assert main(["run", "--config", str(bench_root / "bench.yaml"), "--label", "test", "--runs", "1"], provider=provider) == 0
     (run_dir,) = (bench_root / "runs").glob("*_test")
 
     with (run_dir / "metrics.csv").open() as f:
-        assert [row["scenario"] for row in csv.DictReader(f)] == [""]
+        assert [(row["scenario"], row["fallback_turn"]) for row in csv.DictReader(f)] == [("organic", "")]
+    assert "Persona scenarios" not in (run_dir / "report.md").read_text()  # nothing marked: nothing to split
 
 
-def conversation(scenario: str | None, persona_criteria: list[str], **scores: int) -> dict[str, Any]:
+def conversation(scenario: str | None, untested: list[str], **scores: int) -> dict[str, Any]:
     base = {"status": "complete", "judgement_state": "current", "sim_fidelity": 5}
-    return base | {"scenario": scenario, "criteria": persona_criteria} | scores
+    return base | {"scenario": scenario, "untested": untested} | scores
 
 
 def test_a_slot_whose_challenge_was_not_reached_is_left_out_of_the_personas_criteria() -> None:
     metrics = {
-        Slot("baseline", "p09", 1): conversation("not_reached", ["C6", "C11"], C6_method_fit=4, C3_specific=4),
-        Slot("cand", "p09", 1): conversation("organic", ["C6", "C11"], C6_method_fit=5, C3_specific=5),
-        Slot("baseline", "p09", 2): conversation("fallback", ["C6", "C11"], C6_method_fit=3, C3_specific=3),
-        Slot("cand", "p09", 2): conversation("organic", ["C6", "C11"], C6_method_fit=4, C3_specific=4),
+        Slot("baseline", "p09", 1): conversation("not_reached", ["C6_method_fit"], C6_method_fit=4, C3_specific=4),
+        Slot("cand", "p09", 1): conversation("organic", [], C6_method_fit=5, C3_specific=5),
+        Slot("baseline", "p09", 2): conversation("fallback", [], C6_method_fit=3, C3_specific=3),
+        Slot("cand", "p09", 2): conversation("organic", [], C6_method_fit=4, C3_specific=4),
     }
 
     assert [(p.run, p.baseline, p.candidate) for p in matched(metrics, "baseline", "cand", "C6_method_fit")] == [(2, 3, 4)]
-    assert len(matched(metrics, "baseline", "cand", "C3_specific")) == 2  # not one of p09's criteria: still evidence
+    assert len(matched(metrics, "baseline", "cand", "C3_specific")) == 2  # not untested by it: still evidence
     (left,) = unmatched(metrics, {"baseline": "baseline", "cand": "cand"}, {"p09": ["C3_specific", "C6_method_fit"]}, runs=2)
     assert (left.run, left.items, left.why) == (1, ["C6_method_fit"], "baseline: challenge not reached (C6_method_fit)")

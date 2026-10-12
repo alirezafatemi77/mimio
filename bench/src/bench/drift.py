@@ -22,7 +22,7 @@ def drift_flag(item: str, diff: float, compare: Compare) -> bool:
 
 def why_no_drift_check(run: RunRecord, run_status: str, ref: RunRecord, ref_status: str) -> list[str]:
     """Why the two baselines can't be compared; empty if they can. Both runs must be comparable (§11.1)
-    and use the same baseline prompt, persona set and rubric."""
+    and use the same baseline prompt, simulator prompt, persona set and rubric."""
     reasons = []
     for name, record, status in (("this run", run, run_status), ("the reference", ref, ref_status)):
         if BASELINE not in record.agents:
@@ -30,6 +30,7 @@ def why_no_drift_check(run: RunRecord, run_status: str, ref: RunRecord, ref_stat
         reasons += [f"{name} isn't comparable (§11.1): {r}" for r in why_not_comparable(record, status)]
     for what, mine, theirs in (
         ("baseline prompt", run.config.prompts.baseline, ref.config.prompts.baseline),
+        ("simulator prompt", run.config.prompts.simulator, ref.config.prompts.simulator),
         ("persona set", run.config.run.persona_set, ref.config.run.persona_set),
         ("rubric", run.config.rubric, ref.config.rubric),
     ):

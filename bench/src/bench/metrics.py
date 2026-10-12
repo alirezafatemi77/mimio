@@ -11,7 +11,7 @@ import math
 import statistics
 from pathlib import Path
 from collections.abc import Sequence
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from bench.config import Role
 from bench.files import read_json, read_jsonl, write_atomic
@@ -23,6 +23,9 @@ from bench.run_folder import RunFolder, RunRecord, Slot
 CONVERSATION_ROLES: tuple[Role, ...] = ("agent", "user_sim", "judge")  # the roles a conversation calls
 Metrics = dict[Slot, dict[str, Any]]  # every planned conversation's metrics, from `conversation_metrics`
 Number = TypeVar("Number", int, float)
+# §19 v20: whether a persona's scenario happened by itself, only after a fallback rule, or not at all
+Scenario = Literal["organic", "fallback", "not_reached"]
+SCENARIOS: tuple[Scenario, ...] = ("organic", "fallback", "not_reached")
 CODE_COLUMNS = [
     "status", "ended_by", "judgement_state", "user_turns", "agent_replies",
     "question_rate", "multi_question_rate", "max_consecutive_q",
@@ -69,7 +72,7 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
         "reply_words_p90": nearest_rank(words, 0.90) if words else None,
         "latency_ms_median": _median(latencies),
         "latency_ms_p95": nearest_rank(latencies, 0.95) if latencies else None,
-        **_scenario(folder, slot, [m for m in messages if m["role"] == "user"]),
+        **_scenario(folder, record, slot, [m for m in messages if m["role"] == "user"]),
     }
 
     every_call = read_logged_calls(folder.calls_log)
@@ -119,27 +122,24 @@ def write_metrics(folder: RunFolder, record: RunRecord, rubric_file: Path) -> No
     write_atomic(folder.path / "metrics.csv", out.getvalue())
 
 
-def _scenario(folder: RunFolder, slot: Slot, said: list[dict[str, Any]]) -> dict[str, Any]:
-    """Whether the persona's scenario happened by itself (`organic`), only after a fallback rule
-    (`fallback`), or not at all (`not_reached`), from the simulator's flags; the first user turn (numbered
-    on across sessions, as the judge numbers them) that acted on a fallback; and the persona's criteria, which
-    a `not_reached` conversation isn't evidence for. Unknown (None) when the transcript has no flags (its
-    simulator prompt didn't ask for them) or the persona has no marked rules."""
-    unknown = {"scenario": None, "fallback_turn": None}
+def _scenario(folder: RunFolder, record: RunRecord, slot: Slot, said: list[dict[str, Any]]) -> dict[str, Any]:
+    """§19 v20, from the simulator's flags: whether the persona's scenario happened by itself (`organic`),
+    only after a fallback rule pushed it (`fallback`, with the user turn that did, numbered on across
+    sessions as the judge numbers them), or not at all (`not_reached`). A persona with no marked rules is
+    `organic`. A `not_reached` conversation also lists the items it left `untested`: the ones the persona
+    brings in by its criterion tags, never one scored on every conversation. Unknown (None) when the
+    transcript has no flags: its simulator prompt didn't ask for them."""
     if not said or any("flags" not in m for m in said):
-        return unknown
+        return {"scenario": None, "fallback_turn": None}
     persona = folder.personas([slot.persona])[slot.persona]  # the run's own copy
-    if not persona.rule_kinds:
-        return unknown
-    first = {kind: next((n for n, m in enumerate(said, 1) if kind in m["flags"]), None) for kind in ("fallback", "challenge")}
-    fallback, challenge = first["fallback"], first["challenge"]
-    if "challenge" not in persona.rule_kinds:
-        scenario = "fallback" if fallback else "organic"
-    elif challenge is None:
-        scenario = "not_reached"
-    else:
-        scenario = "fallback" if fallback is not None and fallback <= challenge else "organic"
-    return {"scenario": scenario, "fallback_turn": fallback, "criteria": persona.criteria}
+    fallback, challenge = (next((n for n, m in enumerate(said, 1) if kind in m["flags"]), None) for kind in ("fallback", "challenge"))
+    if "challenge" in persona.rule_kinds and challenge is None:
+        rubric = load_rubric(folder.rubric_file(record.config.rubric))
+        untested = [name for name, item in rubric.items.items() if item.applies in persona.criteria]
+        return {"scenario": "not_reached", "fallback_turn": None, "untested": untested}
+    if fallback is not None and (challenge is None or fallback <= challenge):
+        return {"scenario": "fallback", "fallback_turn": fallback}
+    return {"scenario": "organic", "fallback_turn": None}  # a later fallback didn't make it happen
 
 
 def _transcript_usage(messages: list[dict[str, Any]], record: RunRecord) -> dict[Role, RoleSpend]:

@@ -28,7 +28,7 @@ from bench.compare import (
 from bench.drift import drift_section
 from bench.files import read_json, write_atomic
 from bench.llm import Served, SpendUnknown, read_logged_calls, recover_spent
-from bench.metrics import CONVERSATION_ROLES, Metrics, conversation_metrics, write_metrics
+from bench.metrics import CONVERSATION_ROLES, SCENARIOS, Metrics, Scenario, conversation_metrics, write_metrics
 from bench.personas import Persona
 from bench.rubric import Rubric, load_rubric
 from bench.run_folder import MIN_FIDELITY, RunFolder, RunRecord, Slot
@@ -265,25 +265,23 @@ def _expected_lines(metrics: Metrics, candidate: str) -> str:
             f"difference {(cand_share - base_share) * 100:+.0f} points (not labelled)")
 
 
-SCENARIOS = ("organic", "fallback", "not_reached")
-
-
 def _scenarios(record: RunRecord, slots: list[Slot], metrics: Metrics, rubric: Rubric, personas: dict[str, Persona]) -> list[str]:
     """§19 v20: per persona with marked script rules and per agent, how often its scenario happened by
     itself, only after a fallback, or not at all, and its criteria's means split by the first two."""
     marked = sorted(pid for pid, persona in personas.items() if persona.rule_kinds)
-    if not marked:
+    started = [metrics[s] for s in slots if s.persona in marked and metrics[s]["status"] != "not_started"]
+    if not started:
         return []
-    if all(metrics[s].get("scenario") is None for s in slots if s.persona in marked):
+    if all(m.get("scenario") is None for m in started):
         return [f"Persona scenarios: not recorded (the simulator prompt, {record.config.prompts.simulator}, doesn't flag marked rules).", ""]
     out = [
         "## Persona scenarios",
         "",
         "Whether each persona's scenario (its `challenge` rule) happened by itself, only after a `fallback` rule "
-        "pushed it, or not at all. Limitation: these are flagged by the simulator, which can miss a flag. A "
-        "conversation whose challenge wasn't reached is left out of that persona's criteria in the comparison: it "
-        "isn't evidence for them, and it isn't a failure (a good agent can make the challenge unnecessary). Means "
-        "are over usable conversations.",
+        "pushed it, or not at all, over usable conversations. Limitation: these are flagged by the simulator, which "
+        "can miss a flag. A conversation whose challenge wasn't reached is left out of the items the persona brings "
+        "in by its criterion tags (never one scored on every conversation): it isn't evidence for them, and it isn't "
+        "a failure (a good agent can make the challenge unnecessary).",
         "",
         "| Persona | Agent | By itself | After a fallback | Not reached | Means of its criteria: by itself / after a fallback |",
         "|---|---|---|---|---|---|",
@@ -291,15 +289,15 @@ def _scenarios(record: RunRecord, slots: list[Slot], metrics: Metrics, rubric: R
     for pid in marked:
         items = [i for i in rubric.applicable(personas[pid]) if criterion(i) in personas[pid].criteria]
         for agent in record.agents:
-            mine = [metrics[s] for s in slots if s.agent == agent and s.persona == pid]
+            mine = [metrics[s] for s in slots if s.agent == agent and s.persona == pid and usable(metrics[s])]
             counts = Counter(m.get("scenario") for m in mine)
             means = [f"{i} {_mean_of(mine, i, 'organic')} / {_mean_of(mine, i, 'fallback')}" for i in items]
             out.append(f"| {pid} | {agent} | {' | '.join(str(counts[k]) for k in SCENARIOS)} | {'; '.join(means) or '–'} |")
     return out + [""]
 
 
-def _mean_of(conversations: list[dict[str, Any]], item: str, scenario: str) -> str:
-    scores = [m[item] for m in conversations if m.get("scenario") == scenario and usable(m) and m.get(item) is not None]
+def _mean_of(conversations: list[dict[str, Any]], item: str, scenario: Scenario) -> str:
+    scores = [m[item] for m in conversations if m.get("scenario") == scenario and m.get(item) is not None]
     return f"{statistics.mean(scores):.2f}" if scores else "–"
 
 
