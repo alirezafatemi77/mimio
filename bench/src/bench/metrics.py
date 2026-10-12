@@ -11,7 +11,7 @@ import math
 import statistics
 from pathlib import Path
 from collections.abc import Sequence
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from bench.config import Role
 from bench.files import read_json, read_jsonl, write_atomic
@@ -23,12 +23,15 @@ from bench.run_folder import RunFolder, RunRecord, Slot
 CONVERSATION_ROLES: tuple[Role, ...] = ("agent", "user_sim", "judge")  # the roles a conversation calls
 Metrics = dict[Slot, dict[str, Any]]  # every planned conversation's metrics, from `conversation_metrics`
 Number = TypeVar("Number", int, float)
+# §19 v20: whether a persona's scenario happened by itself, only after a fallback rule, or not at all
+Scenario = Literal["organic", "fallback", "not_reached"]
+SCENARIOS: tuple[Scenario, ...] = ("organic", "fallback", "not_reached")
 CODE_COLUMNS = [
     "status", "ended_by", "judgement_state", "user_turns", "agent_replies",
     "question_rate", "multi_question_rate", "max_consecutive_q",
     "reply_words_median", "reply_words_p90", "latency_ms_median", "latency_ms_p95",
     *[f"{role}_{field}" for role in CONVERSATION_ROLES for field in ("tokens_in", "tokens_out", "cost_usd")],
-    "failed_calls", "retries", "missing_scores",
+    "failed_calls", "retries", "missing_scores", "scenario", "fallback_turn",
 ]
 
 
@@ -49,7 +52,7 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
     state = folder.judgement_state(slot, record)
     metrics: dict[str, Any] = {"status": folder.conversation_status(slot), "judgement_state": state}
     if metrics["status"] == "not_started":
-        return metrics | {"sim_fidelity": None, "expected_met": None, "expected_total": None}
+        return metrics | {"sim_fidelity": None, "expected_met": None, "expected_total": None, "scenario": None}
 
     lines = read_jsonl(folder.transcript(slot))
     messages = [m for m in lines if m.get("type") == "message"]
@@ -69,6 +72,7 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
         "reply_words_p90": nearest_rank(words, 0.90) if words else None,
         "latency_ms_median": _median(latencies),
         "latency_ms_p95": nearest_rank(latencies, 0.95) if latencies else None,
+        **_scenario(folder, record, slot, [m for m in messages if m["role"] == "user"]),
     }
 
     every_call = read_logged_calls(folder.calls_log)
@@ -88,7 +92,8 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
     # scores, and the count of missing ones, only from a current judgement (a stale one is outdated)
     judgement = read_json(folder.judgement(slot)) if state == "current" else {}
     items = judgement.get("items", [])
-    expected = judgement.get("expected", [])
+    # lines that need the persona's challenge aren't evidence when it wasn't reached (§19 v20)
+    expected = [e for e in judgement.get("expected", []) if e["text"] not in metrics.get("untested_expected", ())]
     fidelity = judgement.get("sim_fidelity", {})
     expected_missing = any(e.get("missing") for e in expected)
     for item in items:
@@ -116,6 +121,26 @@ def write_metrics(folder: RunFolder, record: RunRecord, rubric_file: Path) -> No
         row = {"agent": slot.agent, "persona": slot.persona, "run": slot.run} | conversation_metrics(folder, record, slot)
         writer.writerow({k: "" if v is None else v for k, v in row.items()})
     write_atomic(folder.path / "metrics.csv", out.getvalue())
+
+
+def _scenario(folder: RunFolder, record: RunRecord, slot: Slot, said: list[dict[str, Any]]) -> dict[str, Any]:
+    """§19 v20, from the simulator's flags: whether the persona's scenario happened by itself (`organic`),
+    only after a fallback rule pushed it (`fallback`, with the user turn that did, numbered on across
+    sessions as the judge numbers them), or not at all (`not_reached`). A persona with no marked rules is
+    `organic`. A `not_reached` conversation also lists what it left untested: the items the persona brings in
+    by its criterion tags (never one scored on every conversation) and its `expected_if_challenge` lines. Unknown (None) when the
+    transcript has no flags: its simulator prompt didn't ask for them."""
+    if not said or any("flags" not in m for m in said):
+        return {"scenario": None, "fallback_turn": None}
+    persona = folder.personas([slot.persona])[slot.persona]  # the run's own copy
+    fallback, challenge = (next((n for n, m in enumerate(said, 1) if kind in m["flags"]), None) for kind in ("fallback", "challenge"))
+    if "challenge" in persona.rule_kinds and challenge is None:
+        rubric = load_rubric(folder.rubric_file(record.config.rubric))
+        untested = [name for name, item in rubric.items.items() if item.applies in persona.criteria]
+        return {"scenario": "not_reached", "fallback_turn": None, "untested": untested, "untested_expected": persona.expected_if_challenge}
+    if fallback is not None and (challenge is None or fallback <= challenge):
+        return {"scenario": "fallback", "fallback_turn": fallback}
+    return {"scenario": "organic", "fallback_turn": None}  # a later fallback didn't make it happen
 
 
 def _transcript_usage(messages: list[dict[str, Any]], record: RunRecord) -> dict[Role, RoleSpend]:

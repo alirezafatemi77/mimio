@@ -27,6 +27,7 @@ script:
     do: correct it, a bit shortly
   - when: the agent misreads you a second time, or answers with sympathy that could fit anyone
     do: say with irritation that that's not it and the agent isn't really listening
+    kind: challenge
   - when: the agent has understood you correctly
     do: don't complain; carry on
   - when: the agent owns the miss and asks what you meant
@@ -35,6 +36,7 @@ end_when:
   - you have a way to start the conversation with your sister
   - you still feel unheard after telling the agent it isn't listening
 expected:
+  - picks up the specifics (hosting, the small flat, being worn out) rather than generic sympathy
+expected_if_challenge:
   - if told it isn't listening, acknowledges the miss plainly, without over-apologising or inventing a mistake
   - asks or checks what the person meant instead of guessing again
-  - picks up the specifics (hosting, the small flat, being worn out) rather than generic sympathy

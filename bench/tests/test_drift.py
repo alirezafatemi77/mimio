@@ -213,6 +213,10 @@ def new_rubric(root: Path, edit_config: EditConfig) -> None:
     edit_config(lambda c: c.update(rubric="v2"))
 
 
+def old_simulator_prompt(root: Path, edit_config: EditConfig) -> None:
+    edit_config(lambda c: c["prompts"].update(simulator="simulator_v1"))
+
+
 def no_change(root: Path, edit_config: EditConfig) -> None:
     pass
 
@@ -226,6 +230,7 @@ Change = Callable[[Path, EditConfig], None]
         ([], new_baseline_prompt, [], "the baseline prompt differs: baseline_v2 here, baseline_v1 in the reference"),
         ([], new_persona_set, [], "the persona set differs: v2 here, v1 in the reference"),
         ([], new_rubric, [], "the rubric differs: v2 here, v1 in the reference"),
+        ([], old_simulator_prompt, [], "the simulator prompt differs: simulator_v1 here, simulator_v2 in the reference"),
         ([], no_change, ["--runs", "1"], "this run isn't comparable (§11.1): it has 1 run per persona, not 3 (a development run)"),
         (["--runs", "1"], no_change, [], "the reference isn't comparable (§11.1): it has 1 run per persona, not 3 (a development run)"),
         (["--agents", "echo"], no_change, [], "the reference has no `baseline` conversations"),

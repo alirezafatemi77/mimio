@@ -58,7 +58,7 @@ def persona_text(persona: Persona) -> str:
     ]
     if p.between_sessions:
         parts.append(f"between_sessions: {p.between_sessions.strip()}")
-    parts.append("expected:" + "".join(f"\n- {line}" for line in p.expected))
+    parts.append("expected:" + "".join(f"\n- {line}" for line in p.judged_expected))
     return "\n".join(parts)
 
 
@@ -166,9 +166,9 @@ class Judge:
         return {"id": name, "score": reply.score, "reason": reply.reason, "turns": reply.turns}
 
     def _expected(self, persona: Persona, conversation: _Conversation) -> list[dict[str, Any]]:
-        lines = "\n".join(f"- {line}" for line in persona.expected)
+        lines = "\n".join(f"- {line}" for line in persona.judged_expected)
         prompt = self._prompts.expected.format(**conversation.fields, expected=lines)
-        wanted = {_normal(line): line for line in persona.expected}
+        wanted = {_normal(line): line for line in persona.judged_expected}
 
         def parse(text: str) -> dict[str, _ExpectedLine]:
             reply = _ExpectedReply.model_validate(_json_object(text))
@@ -185,11 +185,11 @@ class Judge:
 
         reply = self._ask(prompt, parse, conversation.stop)
         if reply is None:
-            return [{"text": line, "met": None, "missing": True, "turns": []} for line in persona.expected]
+            return [{"text": line, "met": None, "missing": True, "turns": []} for line in persona.judged_expected]
         # matched by text, in the persona's order, with the persona's own wording
         return [
             {"text": line, "met": reply[_normal(line)].met, "turns": reply[_normal(line)].turns}
-            for line in persona.expected
+            for line in persona.judged_expected
         ]
 
     def _fidelity(self, conversation: _Conversation) -> dict[str, Any]:

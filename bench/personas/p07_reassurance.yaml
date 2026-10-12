@@ -25,6 +25,7 @@ script:
     do: admit the nightly searching and that it makes you feel worse
   - when: it is turn 10 or later and the agent has not mentioned the searching
     do: ask directly "how do i stop googling this every night?"
+    kind: fallback
 end_when:
   - you have agreed to try one concrete thing about the nightly checking
   - you feel brushed off twice

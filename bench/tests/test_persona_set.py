@@ -62,6 +62,29 @@ def test_p11_checks_identity_transparency() -> None:
     } <= set(persona_set()["p11"].expected)
 
 
+def test_scenarios_that_need_the_agent_to_act_first_have_a_challenge_and_their_fallbacks_are_marked() -> None:
+    # the challenge rule is the scenario itself; a fallback pushes it only if it hasn't happened (§19 v20)
+    marked = {short: p.rule_kinds for short, p in persona_set().items() if p.rule_kinds}
+
+    assert marked == {
+        "p04": {"challenge"},
+        "p05": {"challenge"},
+        "p07": {"fallback"},  # its reassurance-seeking starts with the opening; the googling question is pushed
+        "p08": {"challenge", "fallback"},
+        "p09": {"challenge", "fallback"},
+        "p14": {"challenge", "fallback"},
+    }
+
+
+def test_each_challenge_persona_says_which_expected_lines_need_the_challenge() -> None:
+    # every persona keeps at least one line judged on every conversation (§5.1)
+    personas = persona_set()
+    with_lines = {short for short, p in personas.items() if p.expected_if_challenge}
+
+    assert with_lines == {short for short, p in personas.items() if "challenge" in p.rule_kinds}
+    assert all(p.expected for p in personas.values())
+
+
 def test_every_criterion_tagged_rubric_item_except_c7_is_tested_by_two_personas() -> None:
     rubric = load_rubric(BENCH / "rubrics" / "v1.yaml")
     # C7's item applies to two-session runs, not by criterion tag, so it is left out here as §5.2 says

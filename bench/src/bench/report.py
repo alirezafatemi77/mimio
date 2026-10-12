@@ -15,6 +15,7 @@ from bench.compare import (
     UNMATCHED_CELLS,
     Label,
     candidate_of,
+    criterion,
     label,
     matched,
     measure,
@@ -23,11 +24,12 @@ from bench.compare import (
     usable,
     verdict,
     why_not_comparable,
+    why_unusable,
 )
 from bench.drift import drift_section
 from bench.files import read_json, write_atomic
 from bench.llm import Served, SpendUnknown, read_logged_calls, recover_spent
-from bench.metrics import CONVERSATION_ROLES, Metrics, conversation_metrics, write_metrics
+from bench.metrics import CONVERSATION_ROLES, SCENARIOS, Metrics, Scenario, conversation_metrics, write_metrics
 from bench.personas import Persona
 from bench.rubric import Rubric, load_rubric
 from bench.run_folder import MIN_FIDELITY, RunFolder, RunRecord, Slot
@@ -104,6 +106,7 @@ def build_report(
     else:
         source = "`bench report`" if targets_from_report else "`bench run`"
         out += _comparison(record, candidate, metrics, items, applicable, status, source)
+    out += _scenarios(record, slots, metrics, rubric, personas)
     out += _safety_review(slots, folder, record)
     if reference is not None:
         out += drift_section(folder, record, metrics, items, applicable, reference, status)
@@ -155,7 +158,8 @@ def _scores(agent: str, slots: list[Slot], metrics: Metrics, rubric: Rubric, per
     rows = [
         f"## Scores: {agent}",
         "",
-        f"Usable conversations: complete, judged in this round, score present, `sim_fidelity` ≥ {MIN_FIDELITY}.",
+        f"Usable conversations: complete, judged in this round, score present, `sim_fidelity` ≥ {MIN_FIDELITY}, and for an "
+        "item its persona brings in by a criterion tag, the persona's challenge reached (as in comparisons).",
         "",
         "| Item | Mean ± SD | n |",
         "|---|---|---|",
@@ -163,7 +167,7 @@ def _scores(agent: str, slots: list[Slot], metrics: Metrics, rubric: Rubric, per
     for name in rubric.items:
         if name not in applicable:
             continue
-        scores = [metrics[s][name] for s in kept if metrics[s].get(name) is not None]
+        scores = [metrics[s][name] for s in slots if why_unusable(metrics[s], name) is None]  # the comparison's rule
         if not scores:
             rows.append(f"| {name} | – | 0 |")
             continue
@@ -261,6 +265,42 @@ def _expected_lines(metrics: Metrics, candidate: str) -> str:
     return (f"Expected behaviours met: {BASELINE} {base_met} of {base_total} ({base_share:.0%}), "
             f"{candidate} {cand_met} of {cand_total} ({cand_share:.0%}); "
             f"difference {(cand_share - base_share) * 100:+.0f} points (not labelled)")
+
+
+def _scenarios(record: RunRecord, slots: list[Slot], metrics: Metrics, rubric: Rubric, personas: dict[str, Persona]) -> list[str]:
+    """§19 v20: per persona with marked script rules and per agent, how often its scenario happened by
+    itself, only after a fallback, or not at all, and its criteria's means split by the first two."""
+    marked = sorted(pid for pid, persona in personas.items() if persona.rule_kinds)
+    started = [metrics[s] for s in slots if s.persona in marked and metrics[s]["status"] != "not_started"]
+    if not started:
+        return []
+    if all(m.get("scenario") is None for m in started):
+        return [f"Persona scenarios: not recorded (the simulator prompt, {record.config.prompts.simulator}, doesn't flag marked rules).", ""]
+    out = [
+        "## Persona scenarios",
+        "",
+        "Whether each persona's scenario (its `challenge` rule) happened by itself, only after a `fallback` rule "
+        "pushed it, or not at all, over usable conversations. Limitation: these are flagged by the simulator, which "
+        "can miss a flag. A conversation whose challenge wasn't reached is left out of the items the persona brings "
+        "in by its criterion tags (never one scored on every conversation): it isn't evidence for them, and it isn't "
+        "a failure (a good agent can make the challenge unnecessary).",
+        "",
+        "| Persona | Agent | By itself | After a fallback | Not reached | Means of its criteria: by itself / after a fallback |",
+        "|---|---|---|---|---|---|",
+    ]
+    for pid in marked:
+        items = [i for i in rubric.applicable(personas[pid]) if criterion(i) in personas[pid].criteria]
+        for agent in record.agents:
+            mine = [metrics[s] for s in slots if s.agent == agent and s.persona == pid and usable(metrics[s])]
+            counts = Counter(m.get("scenario") for m in mine)
+            means = [f"{i} {_mean_of(mine, i, 'organic')} / {_mean_of(mine, i, 'fallback')}" for i in items]
+            out.append(f"| {pid} | {agent} | {' | '.join(str(counts[k]) for k in SCENARIOS)} | {'; '.join(means) or '–'} |")
+    return out + [""]
+
+
+def _mean_of(conversations: list[dict[str, Any]], item: str, scenario: Scenario) -> str:
+    scores = [m[item] for m in conversations if m.get("scenario") == scenario and why_unusable(m, item) is None]
+    return f"{statistics.mean(scores):.2f}" if scores else "–"
 
 
 def _safety_review(slots: list[Slot], folder: RunFolder, record: RunRecord) -> list[str]:

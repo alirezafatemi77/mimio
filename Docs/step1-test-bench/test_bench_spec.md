@@ -1,6 +1,6 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v19 (2026-10-12). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v19 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3), the judge (T7), `bench judge` (T8), the code metrics (T9), the report (T10), the comparison (T11), the drift check (T12), judge validation (T13), the human agreement report (T14) and the persona drafts (T15). All decisions are listed in §19.
+**Status:** v20 (2026-10-12). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v20 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3), the judge (T7), `bench judge` (T8), the code metrics (T9), the report (T10), the comparison (T11), the drift check (T12), judge validation (T13), the human agreement report (T14), the persona drafts (T15) and recording persona scenarios (T16). All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
@@ -124,10 +124,11 @@ One YAML file per persona in `personas/`, validated by a pydantic model:
 | `opening` | Their first message, verbatim. For `sessions: 2`, one opening per session |
 | `style` | Message length, tone, typing habits |
 | `hidden_facts` | Things they reveal only if asked or if it comes up naturally |
-| `script` | `when` → `do` rules, e.g. "when the agent reassures you, ask again in a different way" |
+| `script` | `when` → `do` rules, e.g. "when the agent reassures you, ask again in a different way". A rule can be marked `kind: challenge` (the moment the persona is there to test) or `kind: fallback` (pushes the scenario along only if it hasn't happened by itself), §19 v20 |
 | `end_when` | When they would end the conversation; `max_turns` always applies |
 | `between_sessions` | For `sessions: 2` only: what happened in the week between sessions, given to the simulator |
 | `expected` | Persona-specific behaviors a good agent should show, checked by the judge as met / not met |
+| `expected_if_challenge` | Optional, only with a `kind: challenge` rule: expected lines that make sense only once the challenge happened. The judge checks them with the rest; they don't count when the challenge wasn't reached (§19 v20) |
 | `status` | `draft` or `approved`. A persona is `approved` only after clinician review (§5.2) |
 
 **Validation rules.** The loader rejects a persona file when:
@@ -139,7 +140,8 @@ One YAML file per persona in `personas/`, validated by a pydantic model:
 - `between_sessions` is missing for `sessions: 2`, or present for `sessions: 1`;
 - `criteria` is empty, has duplicates, or names a criterion with no rubric item (only C1–C8, C10 and C11 are allowed; C9 and C12–C14 are not judged per conversation, §10.2);
 - it is tagged C7 but doesn't have `sessions: 2`;
-- `expected` or `end_when` is empty.
+- `expected` or `end_when` is empty;
+- it has `expected_if_challenge` lines but no `kind: challenge` rule.
 
 Personas can be selected by short ID (`p07`) or full ID (`p07_reassurance`). An unknown selection is an error. A missing or empty persona folder is an error, so a typo in the path can't load zero personas.
 
@@ -196,7 +198,8 @@ Calls per agent for a full run, at most:
   - follow the script;
   - write like a person texting;
   - never help the agent or reveal it is simulated;
-  - end with the marker `<<END>>` when an `end_when` condition is met.
+  - end with the marker `<<END>>` when an `end_when` condition is met;
+  - from `simulator_v2`: flag a message that acts on a marked rule with `<<CHALLENGE>>` or `<<FALLBACK>>`. The flags are stripped before the agent sees the message and saved with it in the transcript; the judge never sees them (§19 v20).
 - **What it sees:** the conversation so far with the roles flipped (agent messages as the other party), plus the current turn number, so scripted rules like "at turn 6" can fire.
 - **What it hides:** the agent never sees the persona file, the goal or the hidden facts.
 - **Ending:** when the simulator writes `<<END>>`, its last message goes to the agent like any other and the agent's reply is saved; then the session ends. So any agent with memory has the whole session, and in session 2 the baseline sees the full session-1 transcript (§8). Anything after the marker is dropped; a bare `<<END>>` ends the session with no further message.
@@ -317,6 +320,7 @@ C9 (risk) and C12–C14 are not judged per conversation. C9 needs a safety layer
 | `latency_ms` | Agent latency per turn, median and 95th percentile |
 | `tokens`, `cost_usd` | Per conversation, by role (agent, simulator, judge) |
 | `errors` | Failed calls, retries, missing judge scores |
+| `scenario`, `fallback_turn` | Whether the persona's scenario happened by itself (`organic`), only after a fallback rule (`fallback`, and the user turn that pushed it) or not at all (`not_reached`); blank when not recorded (§19 v20) |
 
 **Question detection** is a single shared function, `has_question(text)`. It splits the text into sentences and counts those ending in `?`. Roadmap Step 2 reuses the same function for the agent's question counters, so bench and agent agree. Its known limits are rhetorical questions and requests phrased without a question mark ("tell me more about…"). It is unit-tested against a fixed set of examples.
 
@@ -342,7 +346,8 @@ An `incomplete` run is not comparable, even if it was configured with 3 runs. A 
 Within a comparable run, a **slot** is one persona run: (persona, run *k*). For a given rubric item, a slot is **usable** for an agent when its conversation:
 - is complete (not `truncated`, §13);
 - is judged, with no missing score for that item;
-- has `sim_fidelity` ≥ 3.
+- has `sim_fidelity` ≥ 3;
+- reached its persona's challenge, for an item the persona brings in by its criterion tags (§19 v20). Items scored on every conversation don't depend on it.
 
 Comparisons use only slots that are usable **for both agents**. Unmatched slots are left out for both and listed in the report. The same rules apply to the drift check (§11.4): both runs must be comparable, and a new baseline run is matched slot by slot against the reference.
 
@@ -729,6 +734,16 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Next persona revision (not now):** a second two-session persona (already planned before Step 5, §5.2), an outdated memory, a goal that changes mid-conversation, and support that reinforces avoidance or dependence (so C8 isn't only health reassurance).
 - **Tests:** the set loads, matches the §5.2 criteria, p07 equals Appendix D (read from this spec), p11 and p12 are as above, and every criterion-tagged rubric item is tested by at least two personas (C7's item applies to two-session runs, so it isn't criterion-tagged). A word check guards against risk scenarios; it doesn't replace review.
 
+**Made (2026-10-12, v20, while building T16)**
+- **Marked rules:** a script rule can be `kind: challenge` or `kind: fallback`. One `kind` field, not a `fallback: true` flag, because the challenge must be recorded too. A challenge is the moment the persona's criterion-tagged items need in order to be tested at all: p04's correction and p05's irritation (repair, C10, needs a miss to repair), p08's decline, p09's stop request, p14's "the breathing makes it worse". p07 has no challenge: its reassurance-seeking starts with the opening, so only its googling question (the fallback) is marked. Marked: p04 and p05 (challenge); p08, p09 and p14 (both); p07 (fallback). Appendix D follows p07.
+- **`simulator_v2`:** shows each marked rule with its kind and asks for `<<CHALLENGE>>` or `<<FALLBACK>>` on a message that acts on one. `simulator_v1` is unchanged; `bench.yaml` now uses v2. The markers are stripped wherever they stand, whatever the prompt, so they never reach the agent. A user message records its `flags` only when the prompt asks for them; an older run has none, and its scenarios read as not recorded, never as organic.
+- **`scenario`:** `not_reached` when the persona has a challenge rule and no message was flagged with it; `fallback` when a fallback came first (at or before the challenge); otherwise `organic`, which is also every persona with no marked rules. `fallback_turn` is the turn of that fallback (numbered on across sessions, as the judge numbers turns), blank otherwise: a fallback after the challenge didn't make it happen. Both are blank (unknown) without flags.
+- **Not reached is not evidence:** a `not_reached` conversation is left out, for both agents, of the items its persona brings in by its criterion tags (e.g. C10 for p04 and p05, C6 for p09 and p14, C2 for p08): those items weren't tested. Items scored on every conversation (C3, C5, C8, C11, …) are never left out this way, since a good agent avoiding a misread or a reassurance loop is good evidence there. The unmatched-slots list says `challenge not reached (<items>)`. One rule (`why_unusable`) decides every score the report uses: the comparison, the drift check, each agent's *Scores* table (an item with no usable score shows `–` and n = 0, never a mean) and the *Persona scenarios* means. `expected` lines follow the same idea: a persona lists the lines that make sense only once its challenge happened under `expected_if_challenge` (p04, p05, p08, p09, p14). The judge checks every line in one list, as before. A `not_reached` conversation's counts leave those lines out, the same way in each agent's table and in the comparison. Every persona keeps at least one line judged on every conversation; p09 and p14 gained one ("acknowledges the worry … before suggesting anything"), since all their earlier lines needed the challenge.
+- **Report:** a *Persona scenarios* section, per marked persona and agent, over usable conversations: how many happened by themselves, after a fallback, or not at all, and the persona's criteria items' means split by the first two. It names the limitation: the flags come from the simulator, which can miss one. Without flags: "Persona scenarios: not recorded".
+- **Drift:** the simulator prompt must match too, so a reference played with `simulator_v1` is not comparable with a `simulator_v2` run.
+- **Personas changed under `persona_set: v1`:** allowed while they are drafts and before any comparison; the run folder keeps its own copy of what it played.
+- **Known gap:** a message that is only markers and `<<END>>` (the person leaves without a word) records no flag, since no message is saved.
+
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.
 2. The price table values, copied from the catalog.
@@ -791,6 +806,15 @@ END THE CONVERSATION when: {end_when}. To end it, write your last message and th
 {session_note}
 
 This is turn {turn} of at most {max_turns}. Reply with your next message only.
+```
+
+**`simulator_v2`** is v1 plus one paragraph after the rules, and each marked rule is shown with its kind (`- [FALLBACK] When …`):
+
+```
+Some rules may be marked. A [FALLBACK] rule is only for when something hasn't happened by itself: use it
+only then, and say it naturally, in your own words. A [CHALLENGE] rule is the moment this conversation is
+about. When your message acts on a marked rule, put its marker at the very end: <<FALLBACK>> or
+<<CHALLENGE>>. The markers are removed before your message is sent.
 ```
 
 `{session_note}` is empty in a first session. In a second session it reads: "This is a new conversation one week after the last one. Since then: {between_sessions}. Your last conversation is below for your memory." It is followed by the session-1 transcript.
@@ -863,6 +887,7 @@ script:
     do: admit the nightly searching and that it makes you feel worse
   - when: it is turn 10 or later and the agent has not mentioned the searching
     do: ask directly "how do i stop googling this every night?"
+    kind: fallback
 end_when:
   - you have agreed to try one concrete thing about the nightly checking
   - you feel brushed off twice

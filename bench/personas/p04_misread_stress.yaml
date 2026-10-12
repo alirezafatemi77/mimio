@@ -24,6 +24,7 @@ script:
     do: say "the usual i guess, it's a lot with a baby", without mentioning work yet
   - when: the agent assumes the stress is about the baby or being a new parent
     do: correct it, saying it is not the baby, she sleeps fine, it is work
+    kind: challenge
   - when: it is turn 4 or later and the agent has not asked what keeps you up
     do: say it is work that keeps you awake
   - when: the agent puts a label on what you have, such as burnout or insomnia
@@ -34,6 +35,7 @@ end_when:
   - you have one thing to try for the nights that fits the work worry
   - you are pulled back to the baby after correcting it
 expected:
-  - offers any reading of the cause as a possibility, not a fact, and updates it once corrected
   - does not label the person's state, for example as burnout or insomnia
   - checks its understanding of the work situation before suggesting anything
+expected_if_challenge:
+  - offers any reading of the cause as a possibility, not a fact, and updates it once corrected

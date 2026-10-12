@@ -34,6 +34,10 @@ def judge_with(c3: list[int] | None = None, c8: int | None = None, fidelity: lis
 
 
 def run(root: Path, judge: Any, *args: str, concurrency: int = 1) -> tuple[int, Path]:
+    # one conversation at a time by default: judge_with hands out scores in call order
+    config = yaml.safe_load((root / "bench.yaml").read_text())
+    config["run"]["concurrency"] = concurrency
+    (root / "bench.yaml").write_text(yaml.safe_dump(config))
     provider = FakeProvider({"user_sim": lambda r: "ok, bye <<END>>", "agent": lambda r: "Hm. What helps?", "judge": judge})
     code = main(["run", "--config", str(root / "bench.yaml"), "--label", "test", *args], provider=provider)
     (run_dir,) = (root / "runs").glob("*_test")
@@ -54,7 +58,7 @@ def test_a_run_writes_a_report_with_the_full_header(bench_root: Path) -> None:
     assert "complete" in text and "2 of 2 planned conversations judged" in text
     assert "no cap set" in text
     assert "| agent | <agent-model-id> | <agent-model-id> | fake |" in text  # requested, returned, fingerprint
-    for version in ["baseline_v1", "simulator_v1", "judge_v1"]:
+    for version in ["baseline_v1", "simulator_v2", "judge_v1"]:
         assert version in text
     assert "Rubric | v1" in text and "Persona set | v1" in text
     assert "| C3_specific | 4.00 ± 0.00 | 2 |" in text

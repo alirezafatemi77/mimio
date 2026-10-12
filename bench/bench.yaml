@@ -16,7 +16,7 @@ run:
   concurrency: 4
   persona_set: v1
   max_cost_usd: null       # required before any real run; set after prices are confirmed
-prompts: { baseline: baseline_v1, simulator: simulator_v1, judge: judge_v1 }
+prompts: { baseline: baseline_v1, simulator: simulator_v2, judge: judge_v1 }
 rubric: v1
 compare:
   threshold: 0.5

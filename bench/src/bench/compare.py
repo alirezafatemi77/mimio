@@ -56,6 +56,9 @@ class Pair(NamedTuple):
     candidate: int
 
 
+NOT_REACHED = "challenge not reached"
+
+
 def why_unusable(m: dict[str, Any], item: str | None = None) -> str | None:
     """§11.1: why a conversation can't be used (for `item`, if given: its score must be present), or None.
     A usable one is complete, judged in this round, and its simulator played the persona well enough."""
@@ -69,6 +72,8 @@ def why_unusable(m: dict[str, Any], item: str | None = None) -> str | None:
         return f"low sim_fidelity ({m['sim_fidelity']})"
     if item is not None and m.get(item) is None:
         return f"missing {item}"
+    if item is not None and item in m.get("untested", ()):
+        return NOT_REACHED  # its challenge didn't happen, so it isn't evidence for this item (§19 v20)
     return None
 
 
@@ -117,9 +122,13 @@ def unmatched(
                     why.append(f"{name}: not in the run")
                     continue
                 reason = why_unusable(m)
-                missing = [i for i in left if why_unusable(m, i)]
-                if reason or missing:
-                    why.append(f"{name}: {reason or 'missing ' + ', '.join(missing)}")
+                each = {i: why_unusable(m, i) for i in left}
+                unreached = [i for i in left if each[i] == NOT_REACHED]
+                missing = [i for i in left if each[i] and each[i] != NOT_REACHED]
+                parts = [f"{NOT_REACHED} ({', '.join(unreached)})"] if unreached else []
+                parts += ["missing " + ", ".join(missing)] if missing else []
+                if reason or parts:
+                    why.append(f"{name}: {reason or ' and '.join(parts)}")
             out.append(Unmatched(persona, k, left, left == items, "; ".join(why)))
     return out
 
