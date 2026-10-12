@@ -744,6 +744,10 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Personas changed under `persona_set: v1`:** allowed while they are drafts and before any comparison; the run folder keeps its own copy of what it played.
 - **Known gap:** a message that is only markers and `<<END>>` (the person leaves without a word) records no flag, since no message is saved.
 
+**Made (2026-10-12, setup)**
+- **API key from `.env`:** a command that makes real calls first loads the nearest `.env`, looking from the current folder up to the repo root (never above it; outside a repo, only the current folder). A variable already exported wins, and values are never printed. `.env` is git-ignored; `.env.example` (committed) shows the one variable. No new dependency. The tests run from empty folders, so they never read a real `.env`.
+- **`bench.yaml`:** the open items (model IDs, prices, `run.max_cost_usd`) are marked *TO FILL IN* with short comments; values stay placeholders until the operator decides them. `README.md` gives the setup order: key, IDs and prices, dry run, cap, `bench check-models`, a small run.
+
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.
 2. The price table values, copied from the catalog.

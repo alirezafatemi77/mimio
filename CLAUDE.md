@@ -25,7 +25,7 @@ Conventions when editing docs:
 
 ## Step 1: test bench (in progress)
 
-Stack (decided): Python ≥ 3.11, the plain `openai` SDK with `base_url` set to Cheaper Inference (`https://api.cheaperinference.com/v1`, key in `CHEAPERINFERENCE_API_KEY`), pydantic, pyyaml, pytest. `mypy` (strict) is a dev-only tool. **No agent framework.** Layout is in bench spec §16 (`bench/src/bench/…`, `personas/`, `prompts/`, `rubrics/`, `tests/`, `runs/`).
+Stack (decided): Python ≥ 3.11, the plain `openai` SDK with `base_url` set to Cheaper Inference (`https://api.cheaperinference.com/v1`, key in `CHEAPERINFERENCE_API_KEY`, read from the git-ignored repo-root `.env` when not exported; see `.env.example` and `README.md`), pydantic, pyyaml, pytest. `mypy` (strict) is a dev-only tool. **No agent framework.** Layout is in bench spec §16 (`bench/src/bench/…`, `personas/`, `prompts/`, `rubrics/`, `tests/`, `runs/`).
 
 Setup and checks, run from `bench/`:
 
