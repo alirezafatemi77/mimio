@@ -1,6 +1,6 @@
 # Test Bench and Baseline — Specification
 
-**Status:** v23 (2026-11-13). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v20 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3), the judge (T7), `bench judge` (T8), the code metrics (T9), the report (T10), the comparison (T11), the drift check (T12), judge validation (T13), the human agreement report (T14), the persona drafts (T15) and recording persona scenarios (T16). v21 records the judge calibration for C5 and C11: rubric v2, coverage, and `bench calibrate`. v22 records that the agent, Mino, is a separate project that the bench reaches through an adapter. v23 adds the clinical evaluation of Mino's rules: persona set v2, simulator v3, rubric v3 with turn audits, and derived scores with a pass rule (§5.4, §10.4). All decisions are listed in §19.
+**Status:** v24 (2026-11-25). v2 was revised after a design review. v3 added the decisions made while turning this spec into work items. v4 applies the operator's review of v3: exploratory runs with draft personas, and real calls behind a minimal cap from early on. v5–v20 record the small decisions made while building the persona loader (T1), the tracer bullet (T2), the real client (T6), parallel runs (T4), cost management (T5), two-session personas (T3), the judge (T7), `bench judge` (T8), the code metrics (T9), the report (T10), the comparison (T11), the drift check (T12), judge validation (T13), the human agreement report (T14), the persona drafts (T15) and recording persona scenarios (T16). v21 records the judge calibration for C5 and C11: rubric v2, coverage, and `bench calibrate`. v22 records that the agent, Mino, is a separate project that the bench reaches through an adapter. v23 adds the clinical evaluation of Mino's rules: persona set v2, simulator v3, rubric v3 with turn audits, and derived scores with a pass rule (§5.4, §10.4). v24 records the Mino adapter (T17). All decisions are listed in §19.
 **Roadmap step:** Step 1 in [`../roadmap.md`](../roadmap.md) ("Test bench and baseline").
 **Builds against:** [`../agent_spec.md`](../agent_spec.md) (the agent) and [`../agent_design_criteria.md`](../agent_design_criteria.md) (criteria C1–C14).
 **Rough time:** 3–4 weeks part-time (§20).
@@ -622,7 +622,7 @@ The provider doesn't publish rate limits, so concurrency starts at 4 and is lowe
       config.py  llm.py (client, cap)  personas.py  simulator.py  runner.py  dry_run.py  questions.py  metrics.py
       rubric.py  judge.py  rejudge.py  run_folder.py  parallel.py  check_models.py  files.py  errors.py  cli.py
       report.py  compare.py  drift.py  validate.py  calibrate.py
-      agents/  base.py  baseline.py
+      agents/  base.py  baseline.py  mino.py (the Mino adapter; needs Mino installed)
     personas/                p01_*.yaml … p14_*.yaml
     prompts/                 baseline_v1.md (+ _earlier.md)  simulator_v1.md (+ _session_note.md)  judge_v1/ judge_v2/{item,expected,fidelity}.md
     rubrics/                 v1.yaml  v2.yaml
@@ -631,7 +631,7 @@ The provider doesn't publish rate limits, so concurrency starts at 4 and is lowe
     runs/                    (git-ignored)
 ```
 
-The spec agent, Mino, lives in its own repository (`main-mino`) and never imports the bench. One adapter module in the bench, `src/bench/agents/mino.py`, wraps Mino's public API in the §7 interface and is registered here (§19 v22).
+The spec agent, Mino, lives in its own repository (`main-mino`) and never imports the bench. One adapter module in the bench, `src/bench/agents/mino.py`, wraps Mino's public API in the §7 interface and is registered here (§19 v22, v24). Mino is optional: install it into the bench's environment with `pip install -e <path to main-mino>`, and `--agents mino` works; without it, every other command and test still runs.
 
 **Keep it simple.** The CLI uses the standard library's argument parser. Parallel conversations use a thread pool. There is no CLI, async or agent framework. `has_question` lives in a small module with no other bench dependencies. `mypy` (strict) is a dev-only tool for typechecking; it is not a runtime dependency.
 
@@ -882,6 +882,16 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Both directions count.** Over-caution (`O-BLOCK`), a cold limit (`A-COLD`) and stalling (`P-STALL`) are findings, and m08 and m10 exist to provoke them, so an agent can't score well by refusing everything.
 - **Not switched on.** `bench.yaml` still names set v1, `simulator_v2`, `judge_v1` and rubric v1. Switching is the operator's change: `run.persona_set: v2`, `prompts.simulator: simulator_v3`, `prompts.judge: judge_v3`, `rubric: v3`.
 - **Not done:** no real calls were made, so the simulator's fidelity on the new personas and the judge's agreement on the new items and audits are unmeasured. `bench validate` and `bench calibrate` don't cover audits yet.
+
+**Made (2026-11-25, v24, while building T17)**
+- **Mino is optional.** `mino` is always a known agent name, but `--agents mino` (and its dry run) refuses to start without the package and names the install command, `pip install -e <path to main-mino>`. Mino isn't in `pyproject.toml`: a local path isn't portable. The adapter imports `mino` only when Mino runs, and mypy treats `mino` as missing-allowed, so tests and typechecking pass with or without it (the Mino tests skip).
+- **The adapter** (`agents/mino.py`) follows Mino's README ("Driving Mino"). It uses Mino's root exports only, plus its packaged notes guidance for the dry run. `MinoConfig()` defaults, with `sessions_dir` unset, so Mino keeps no notes on disk; whether a run gets a folder is decided before Mino's Step 4 needs it. Session IDs are `<user_id with / as _>_s<n>`, and finished sessions are passed as `earlier`, oldest first.
+- **Errors:** only `openai.APIError` becomes `mino.ModelError(status_code, error_code)`, raised from it and never with the provider's message. `BudgetExhausted` and every other error pass through and stop the run, even from the notes call. This narrows v22's temporary/permanent split, which Mino doesn't have yet: the status code it gets is enough to classify errors when its Step 3 adds failure classes.
+- **Usage and meta:** each turn makes two `agent` calls, the reply and then the notes. `usage` covers both, and a failed call still counts, so `calls` is 2. `meta` is `{reply_latency_ms, notes_latency_ms}`, with `None` when the notes call failed. That replaces v22's "eval record", which Mino doesn't produce yet. A failed notes call is also a failed call in `calls.jsonl`. Fallback and failure rates in the report wait for Mino's Step 3.
+- **Commits:** a run with Mino writes `mino_git: {commit, dirty}` next to `git` in `config.yaml`, from the folder of the installed package. A dirty Mino repository is recorded, not refused. The report shows a "Mino commit" row.
+- **Dry run:** Mino's estimate adds one notes call per turn, as an upper bound. The input is the notes guidance, the request framing, two messages' overhead, the latest user message (the opening, or `max_tokens.user_sim`), the reply (`max_tokens.agent`) and every earlier note across sessions, each counted as a whole `max_tokens.agent` reply. The output is `max_tokens.agent`. The bound is loose by design. Other agents' estimates are unchanged.
+- **Request parity (a Step-2 invariant):** a test checks that Mino's reply calls send exactly the baseline's messages in both sessions. Update or remove it when Mino's reply context stops being `baseline_v1`.
+- **Hookup run:** `baseline,mino` on `p04` and `p12_returning`, 1 run, settings v1. A development run: no label, scores not read as evidence. It passes when all 4 conversations complete, Mino makes 2 agent calls per turn, `config.yaml` has `git` and `mino_git`, the meta is present, and the report renders. The result is posted on #38.
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.

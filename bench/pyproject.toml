@@ -26,3 +26,9 @@ addopts = "-m 'not live'"
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
+
+# Mino (the agent, from main-mino) is optional: installed by hand with `pip install -e <path to main-mino>`.
+# Without it, mypy still checks the adapter, with Mino's names as Any.
+[[tool.mypy.overrides]]
+module = ["mino", "mino.*"]
+ignore_missing_imports = true

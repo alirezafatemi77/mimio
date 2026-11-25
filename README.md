@@ -54,3 +54,14 @@ Needs Python 3.11 or later. Run everything below from `bench/`.
    ```
 
    Results go to `bench/runs/` (git-ignored). The full baseline run is `.venv/bin/bench run --agents baseline`; see the spec (§15) for `judge`, `report`, `validate` and `calibrate` (judge calibration: `bench/calibration/README.md`).
+
+## Running Mino on the bench
+
+Mino, the agent, lives in its own repository (`main-mino`). The bench runs it through an adapter (`bench/src/bench/agents/mino.py`, spec §19 v24). It is optional: install it into the bench's environment, from `bench/`:
+
+```
+.venv/bin/pip install -e ~/Code/Mino-main    # the path to your main-mino checkout
+.venv/bin/bench run --agents baseline,mino --personas p04,p12_returning --runs 1 --dry-run
+```
+
+Each Mino turn makes two `agent` calls, the reply and then the notes, and the dry run counts both. Every run with Mino records Mino's commit (`mino_git`) next to the bench's in `config.yaml`. Mino has no safety layer: simulated personas only.

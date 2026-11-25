@@ -30,6 +30,7 @@ Setup and checks, run from `bench/`:
 
 ```
 python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+.venv/bin/pip install -e ~/Code/Mino-main         # optional: Mino, for --agents mino (bench spec §19 v24)
 .venv/bin/pytest                              # all tests, offline
 .venv/bin/mypy src tests                      # typecheck
 BENCH_LIVE_MAX_COST_USD=<cap> .venv/bin/pytest -m live  # opt-in live smoke test; real calls, costs money
@@ -44,6 +45,7 @@ bench check-models                             # confirm the 4 configured model 
 bench run --agents baseline --dry-run          # call counts + upper-bound cost; no API calls
 bench run --personas p04,p07 --runs 1          # quick dev run; never used for comparisons
 bench run --agents baseline,core_v1 --targets C1,C3,C10,C11 --label core-v1
+bench run --agents baseline,mino --personas p04,p12_returning --runs 1   # Mino hookup check (dev run)
 bench judge <run_dir> [--all [--rubric V]] [--max-cost-usd X]  # finish judging; --all --rubric v2 after a rubric change
 bench report <run_dir> [--targets ...] [--drift <baseline-v1 dir>]
 bench validate <run_dir> [--max-cost-usd X] [--force]  # picks, re-judge, second judge, blank scoring sheets
@@ -63,7 +65,7 @@ The live smoke test (1 persona × 1 run × 4 turns) is run by hand only. The off
 **Mino (the agent) is a separate project**
 - Mino lives in the `main-mino` repository; its spec and roadmap there are the source of truth for the agent. This repository holds the bench only.
 - The dependency goes **bench → Mino, never Mino → bench.** Mino never imports `bench` (not `LLMClient`, `AgentTurn`, `Message` or `questions`), so don't design bench code for Mino to import.
-- The bench runs Mino through one thin adapter in this repository (`bench/agents/mino.py`, planned in Mino's roadmap Step 2). It implements Mino's `ModelClient` over the bench's `LLMClient` (role `agent`), so Mino's calls are capped, logged and use the baseline's model settings. It translates the bench interface to Mino's `run_turn`. `BudgetExhausted` passes through and stops the run.
+- The bench runs Mino through one thin adapter in this repository (`bench/src/bench/agents/mino.py`, T17, bench spec §19 v24). Mino is optional: without the package, `--agents mino` refuses to start, and everything else runs. It implements Mino's `ModelClient` over the bench's `LLMClient` (role `agent`), so Mino's calls are capped, logged and use the baseline's model settings. It translates the bench interface to Mino's `run_turn`. `BudgetExhausted` passes through and stops the run.
 - Each run's `config.yaml` records the bench commit and, when Mino runs, Mino's commit, each with its dirty flag.
 - Mino's fallback replies count as its behavior: judged, never excluded, with fallback and failure rates reported separately.
 - The bench has no safety hook. Any safety layer belongs to the agent.

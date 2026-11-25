@@ -72,7 +72,7 @@ def build_report(
     slots = record.planned()
     metrics = {slot: conversation_metrics(folder, record, slot) for slot in slots}
 
-    git = folder.git()
+    git, mino_git = folder.git(), folder.mino_git()
     out = [
         f"# Run report: {folder.path.name}",
         "",
@@ -86,7 +86,8 @@ def build_report(
         "|---|---|",
         f"| Status | {summary.counts()} |",
         f"| Spend | {_spend(folder, record)} |",
-        f"| Git commit | {git.get('commit', 'unknown')}{' (uncommitted changes)' if git.get('dirty') else ''} |",
+        f"| Git commit | {_commit(git)} |",
+        *([f"| Mino commit | {_commit(mino_git)} |"] if mino_git is not None else []),
         f"| Prompts | {config.prompts.baseline}, {config.prompts.simulator}, {config.prompts.judge} |",
         f"| Rubric | {config.rubric} (judging round {record.round}) |",
         f"| Persona set | {config.run.persona_set} |",
@@ -132,6 +133,10 @@ def evaluation_status(personas: dict[str, Persona], rubric: Rubric, version: str
     still_draft = [f"personas {', '.join(drafts)}"] if drafts else []
     still_draft += [f"rubric {version}"] if rubric.status != "approved" else []
     return f"**Evaluation status: Exploratory / Unvalidated** (still draft: {'; '.join(still_draft)})"
+
+
+def _commit(git: dict[str, Any]) -> str:
+    return f"{git.get('commit', 'unknown')}{' (uncommitted changes)' if git.get('dirty') else ''}"
 
 
 def _spend(folder: RunFolder, record: RunRecord) -> str:

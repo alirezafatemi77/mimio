@@ -1,7 +1,7 @@
 """A run folder: what the run was asked to do, where its files are, and its status (bench spec §13, §14).
 
     runs/<YYYY-MM-DD_HHMM>_<label>/
-      config.yaml   git, selection, resolved config, and logs of later `bench judge` and `bench validate` commands
+      config.yaml   git (and mino_git), selection, resolved config, and logs of later `bench judge` and `bench validate` commands
       personas/     the persona files the run used, so later judging uses exactly them
       calls.jsonl  cost.json  transcripts/  judgements/  validation/
 """
@@ -17,6 +17,7 @@ from typing import Any, Literal, NamedTuple
 import yaml
 from pydantic import ValidationError
 
+from bench.agents import MINO, mino_source
 from bench.config import Config
 from bench.errors import BenchError, exception_text
 from bench.files import write_atomic
@@ -124,9 +125,13 @@ class RunFolder:
             "targets": list(record.targets),
             "label": label,
         }
+        repos = {"git": git_state()}
+        if MINO in record.agents:  # Mino's own commit, in the same shape (§19 v24)
+            source = mino_source()
+            repos["mino_git"] = git_state(source) if source is not None else {"commit": "unknown", "dirty": None}
         self._write_yaml(
             {
-                "git": git_state(),
+                **repos,
                 "selection": selection,
                 "config": _dump(record.config),
                 "judgement_round": record.round,
@@ -178,6 +183,11 @@ class RunFolder:
     def git(self) -> dict[str, Any]:
         """The git state recorded when the run was made."""
         git: dict[str, Any] = self._read_yaml().get("git", {})
+        return git
+
+    def mino_git(self) -> dict[str, Any] | None:
+        """Mino's git state recorded when the run was made; None for a run without Mino."""
+        git: dict[str, Any] | None = self._read_yaml().get("mino_git")
         return git
 
     def cost_status(self) -> str | None:
@@ -271,9 +281,10 @@ def _dump(config: Config) -> dict[str, Any]:
     return config.model_dump(mode="json", by_alias=True)
 
 
-def git_state() -> dict[str, Any]:
-    """The commit of the bench code in use, and whether it had uncommitted changes."""
-    here = str(Path(__file__).parent)
+def git_state(path: Path | None = None) -> dict[str, Any]:
+    """The commit of the code at `path` (default: the bench's own), and whether its repository had
+    uncommitted changes."""
+    here = str(path if path is not None else Path(__file__).parent)
     try:
         commit = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
         status = subprocess.run(["git", "-C", here, "status", "--porcelain"], capture_output=True, text=True, check=True)
