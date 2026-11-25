@@ -54,7 +54,7 @@ bench calibrate report <results_dir>           # rebuild a calibration report; n
 bench calibrate reviews <a.csv> <b.csv>        # compare two blind scorers; no calls
 ```
 
-Tests copy `tests/fixtures/bench.yaml` (the committed template), never the operator's own `bench.yaml`, which holds real model IDs, prices and a cap.
+`bench/bench.yaml` is the operator's own config (git-ignored: real model IDs, prices and a cap), copied from the committed template `bench/bench.example.yaml`. Tests copy the template, never the operator's `bench.yaml`.
 
 The live smoke test (1 persona × 1 run × 4 turns) is run by hand only. The offline end-to-end tests run on every change.
 

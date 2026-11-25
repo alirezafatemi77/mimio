@@ -14,9 +14,9 @@ from bench.llm import LLMClient, ProviderRequest
 
 BENCH = Path(__file__).parents[1]
 FIXTURE_PERSONAS = Path(__file__).parent / "fixtures" / "personas"
-# The committed bench.yaml template, owned by the tests: the operator's own bench.yaml holds real model IDs,
-# prices and a cap, and tests must not depend on it (test_config checks the two keep the same shape).
-CONFIG_TEMPLATE = Path(__file__).parent / "fixtures" / "bench.yaml"
+# The committed config template. The operator's own bench.yaml (git-ignored) holds real model IDs, prices and
+# a cap, and tests must not depend on it (test_config checks the two keep the same shape when it exists).
+CONFIG_TEMPLATE = BENCH / "bench.example.yaml"
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:

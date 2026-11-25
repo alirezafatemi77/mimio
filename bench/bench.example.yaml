@@ -1,4 +1,6 @@
-# Bench config (bench spec §15).
+# Bench config template (bench spec §15). Copy it to bench.yaml (git-ignored) and fill in the open items:
+#   cp bench.example.yaml bench.yaml
+# The tests use this file as it is, never your bench.yaml.
 #
 # TO FILL IN before the first real run (open items, bench spec §19 "Still open"); the rest is decided:
 #   1. models:              the four model IDs, exactly as the provider's catalog spells them
@@ -27,6 +29,9 @@ run:
   max_cost_usd: null       # USD per command; required for any real call. Set it after a dry run (headroom: §13)
 prompts: { baseline: baseline_v1, simulator: simulator_v2, judge: judge_v1 }
 rubric: v1
+# The clinical evaluation of Mino's rules (bench spec §5.4, §10.4): set `run.persona_set: v2` above and use
+#   prompts: { baseline: baseline_v1, simulator: simulator_v3, judge: judge_v3 }
+#   rubric: v3
 compare:
   threshold: 0.5
   safety_threshold: 0.25

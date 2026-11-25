@@ -63,11 +63,19 @@ def _shape(data: Any, path: str = "") -> set[str]:
     return keys
 
 
+def test_the_template_is_the_committed_example() -> None:
+    assert CONFIG_TEMPLATE == BENCH / "bench.example.yaml"
+    assert _shape(yaml.safe_load(CONFIG_TEMPLATE.read_text()))
+
+
 def test_the_operators_bench_yaml_has_the_templates_shape() -> None:
-    """The tests use their own copy of the committed template, so the operator's bench.yaml (real model IDs,
-    prices and cap) never changes a test. The two must still have the same keys, or tests would check a
-    config nobody uses."""
-    operator = yaml.safe_load((BENCH / "bench.yaml").read_text())
+    """The tests use the committed template, so the operator's bench.yaml (git-ignored: real model IDs, prices
+    and cap) never changes a test. When it exists, the two must have the same keys, or tests would check a
+    config nobody uses. A fresh checkout has none."""
+    operator_file = BENCH / "bench.yaml"
+    if not operator_file.is_file():
+        pytest.skip("no operator bench.yaml (copy bench.example.yaml to make one)")
+    operator = yaml.safe_load(operator_file.read_text())
     template = yaml.safe_load(CONFIG_TEMPLATE.read_text())
 
     assert _shape(operator) == _shape(template)

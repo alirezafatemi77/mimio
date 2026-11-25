@@ -7,3 +7,4 @@ __pycache__/
 .pytest_cache/
 .env
 bench/calibration/results/
+bench/bench.yaml

@@ -20,7 +20,12 @@ Needs Python 3.11 or later. Run everything below from `bench/`.
    cp ../.env.example ../.env    # then edit ../.env
    ```
 
-3. **Models and prices.** In `bench/bench.yaml`, fill in the fields marked *TO FILL IN* at the top:
+3. **Models and prices.** Copy the template to your own config, which is git-ignored, and fill in the fields marked *TO FILL IN* at the top:
+
+   ```
+   cp bench.example.yaml bench.yaml    # then edit bench.yaml
+   ```
+
    - `models`: the four model IDs, exactly as the provider's catalog spells them (the judge from a different family than the agent, and the validation judge from a different family than the judge);
    - `prices_usd_per_mtok`: one entry per model ID, with its `in` and `out` price in USD per million tokens, copied from the catalog.
 

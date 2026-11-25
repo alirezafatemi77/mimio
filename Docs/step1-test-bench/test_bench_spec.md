@@ -616,7 +616,8 @@ The provider doesn't publish rate limits, so concurrency starts at 4 and is lowe
   Docs/                      (specs, roadmap, criteria)
   bench/
     pyproject.toml           Python ≥ 3.11; openai, pydantic, pyyaml, pytest
-    bench.yaml
+    bench.example.yaml       the config template (committed)
+    bench.yaml               the operator's config, copied from it (git-ignored)
     src/bench/
       config.py  llm.py (client, cap)  personas.py  simulator.py  runner.py  dry_run.py  questions.py  metrics.py
       rubric.py  judge.py  rejudge.py  run_folder.py  parallel.py  check_models.py  files.py  errors.py  cli.py
@@ -626,7 +627,7 @@ The provider doesn't publish rate limits, so concurrency starts at 4 and is lowe
     prompts/                 baseline_v1.md (+ _earlier.md)  simulator_v1.md (+ _session_note.md)  judge_v1/ judge_v2/{item,expected,fidelity}.md
     rubrics/                 v1.yaml  v2.yaml
     calibration/             calibration.yaml  cases.yaml  heldout.yaml  README.md  transcripts/  personas/  review/  results/ (git-ignored)
-    tests/                   fixtures/bench.yaml (the config template the tests use) and fixtures/personas/
+    tests/                   fixtures/personas/ (the tests use bench.example.yaml as their config)
     runs/                    (git-ignored)
 ```
 
@@ -654,7 +655,7 @@ The spec agent, Mino, lives in its own repository (`main-mino`) and never import
   - validation-set selection: one per persona, low safety-critical cases included or listed;
   - coverage (§19 v21): the judge records it only for items that have it and only with prompts that ask; a reply without it is retried, then missing; only `tested` conversations count in means and matched slots; `limited` and `none` are counted apart and their scores kept; too few tested slots make *Promising* *Inconclusive* but never lower *Worse*; a report under rubric v1 is unchanged;
   - `bench calibrate`: case-file validation, deterministic builds, blind sheets, one shared cap over all configs, repeat-by-repeat order, only reviewed rows measured, reports rebuilt identically, changed cases left out, quote checks, scorer agreement, and the committed calibration set (valid, wholly unreviewed, four rows needing an expert).
-- **Config in tests:** the tests copy `tests/fixtures/bench.yaml`, the committed template with its open items left open, never the operator's `bench.yaml`. A test checks the two have the same keys.
+- **Config in tests:** the tests copy `bench.example.yaml`, the committed template with its open items left open, never the operator's `bench.yaml`. When the operator's file exists, a test checks the two have the same keys.
 - **Test double:** the fake LLM client is the only one. It is injected at the CLI entry point. It replaces only the provider call: the shared client's logging (and later its budget) stay real in tests, so the offline cap test checks the real stop logic. Agents in tests are real implementations of the §7 interface (the baseline and one simple fake agent).
 - **Offline end-to-end:** a fake LLM client with scripted replies runs a full comparison `bench run` (simulator, baseline, a second fake agent, judge, report) with no network. A second fake run, with concurrency above 1, hits a tiny spending cap. It checks that the run stops, is marked `incomplete`, keeps its completed results, and has no labels or verdict even though it was configured with 3 runs. A development run with two agents also has no labels or verdict. These tests run on every change.
 - **Live smoke test:** 1 persona × 1 run × 4 turns against the real provider. It runs only when explicitly enabled, with a small cap, and never in the default test run: `BENCH_LIVE_MAX_COST_USD=<cap> pytest -m live`. The cap you set is the opt-in.
@@ -856,7 +857,10 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Comparisons:** for an item with coverage, a slot is matched only if both agents tested the item. The comparison's *Coverage* section shows both agents' counts and the difference in tested slots, and lists each left-out slot with both sides' coverage and score. *Promising* needs at least 6 matched tested slots from at least 2 personas; fewer give *Inconclusive*; *Worse* is never lowered (§11.2). Other items keep the existing rules. The drift check and the *Persona scenarios* means follow the same rule, since they use `why_unusable` too.
 - **Calibration set (`bench/calibration/`):** a development split of 22 cases (the 7 dev-run conversations unedited, 15 edited) and a held-out split of 6 cases, written after v2 and not used to shape it, 35 rows in all. Cases are saved transcripts with exact text edits, built into self-contained transcripts by `bench calibrate build`. Each row has a proposed score, range, coverage and decisive turns written by Claude. These are not ground truth: a row is measured only after two blind scorers agree a reference (`review: done`). Four clinically ambiguous rows (C5-03, C5-05, C11-05, C11-07) also need an expert (`expert_review: required`) and stay out of every measure until then. Review sheets use neutral codes, shuffled, with development and held-out mixed.
 - **Experiment (`calibration.yaml`):** A = Qwen, rubric v1, `judge_v1`; B = Qwen, v2, `judge_v2`; Bp (optional) = Qwen, v2, `judge_v1`; C = `claude-haiku-4.5`, v2, `judge_v2`. 3 repeats at temperature 0, one $2 cap over everything, repeats run across all configs in turn. Measured against reviewed references, per split: exact and ±1 agreement, mean signed difference (+ = generous), 2+ point disagreements, serious violations missed and false serious flags, minimal pairs moving the right way, coverage agreement, decisive turn cited. Also, over every row: stability over repeats and quotes found verbatim. Cost and latency per config. Not run until the operator approves it.
-- **Tests and config:** tests use `tests/fixtures/bench.yaml` (§17), so the operator's own `bench.yaml` never breaks them.
+- **Tests and config:** tests use `tests/fixtures/bench.yaml` (§17), so the operator's own `bench.yaml` never breaks them. Superseded on 2026-11-25 (setup): the template is `bench.example.yaml`.
+
+**Made (2026-11-25, setup)**
+- **`bench.yaml` is the operator's own file:** git-ignored, copied from the committed template `bench/bench.example.yaml` (placeholders, prices 0, `max_cost_usd: null`). The template replaces `tests/fixtures/bench.yaml`, so there is one copy. Why: with real IDs, prices and a cap in a tracked file, every run recorded the bench as `dirty`, even with all code committed. Each run's `config.yaml` still keeps the full resolved config.
 
 **Made (2026-10-16, v22, Mino as a separate project)**
 - **Independence:** the agent, Mino, is a separate project in the `main-mino` repository. The dependency goes bench → Mino, never Mino → bench. Mino has its own contracts and its own model client, and never imports `bench`. This supersedes the v8 note on registering agents and the v13 note on `has_question`.
