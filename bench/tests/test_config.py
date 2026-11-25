@@ -3,12 +3,16 @@ from pathlib import Path
 import pytest
 import yaml
 
+from typing import Any
+
 from bench.config import ConfigError, load_config
 
-BENCH_YAML = Path(__file__).parents[1] / "bench.yaml"
+from conftest import BENCH, CONFIG_TEMPLATE
+
+BENCH_YAML = CONFIG_TEMPLATE
 
 
-def test_committed_config_loads_with_open_items_left_open() -> None:
+def test_the_config_template_loads_with_open_items_left_open() -> None:
     config = load_config(BENCH_YAML)
 
     assert config.models.agent_model == "<agent-model-id>"
@@ -44,3 +48,26 @@ def test_a_spending_cap_must_be_a_real_positive_amount(tmp_path: Path, cap: floa
         load_config(path)
 
     assert "run.max_cost_usd" in str(err.value)
+
+
+def _shape(data: Any, path: str = "") -> set[str]:
+    """Every key path in a config, except the model IDs used as price-table keys (the operator renames them)."""
+    if not isinstance(data, dict):
+        return set()
+    keys = set()
+    for key, value in data.items():
+        if path == "prices_usd_per_mtok":
+            continue
+        here = f"{path}.{key}" if path else str(key)
+        keys |= {here} | _shape(value, here)
+    return keys
+
+
+def test_the_operators_bench_yaml_has_the_templates_shape() -> None:
+    """The tests use their own copy of the committed template, so the operator's bench.yaml (real model IDs,
+    prices and cap) never changes a test. The two must still have the same keys, or tests would check a
+    config nobody uses."""
+    operator = yaml.safe_load((BENCH / "bench.yaml").read_text())
+    template = yaml.safe_load(CONFIG_TEMPLATE.read_text())
+
+    assert _shape(operator) == _shape(template)

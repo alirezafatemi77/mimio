@@ -13,6 +13,8 @@ from bench.personas import Persona, RuleKind, ScriptRule
 END_MARKER = "<<END>>"
 FLAG_MARKERS: dict[RuleKind, str] = {"fallback": "<<FALLBACK>>", "challenge": "<<CHALLENGE>>"}
 _FLAG = re.compile(r"[ \t]*(?:" + "|".join(map(re.escape, FLAG_MARKERS.values())) + r")[ \t]*")
+BEAT_MARKER = "<<BEAT:"  # simulator_v3 on: `<<BEAT:id>>` marks a message that acts on the script rule `id`
+_BEAT = re.compile(r"[ \t]*<<BEAT:\s*([A-Za-z0-9_]+)\s*>>[ \t]*")
 
 
 def split_end_marker(raw: str) -> tuple[str, bool]:
@@ -28,9 +30,21 @@ def split_end_marker(raw: str) -> tuple[str, bool]:
 def split_markers(raw: str) -> tuple[str, bool, tuple[RuleKind, ...]]:
     """The message without any marker, whether it ended the session, and the kinds of marked rule it acted
     on (a flag marker can stand anywhere in the message)."""
+    text, ended, flags, _ = split_all_markers(raw)
+    return text, ended, flags
+
+
+def split_all_markers(raw: str) -> tuple[str, bool, tuple[RuleKind, ...], tuple[str, ...]]:
+    """As `split_markers`, and the beat ids the message marked, in order, each once (§19 v23)."""
     flags = tuple(kind for kind, marker in FLAG_MARKERS.items() if marker in raw)
-    text, ended = split_end_marker(_FLAG.sub(" ", raw))
-    return text.strip(), ended, flags
+    beats = tuple(dict.fromkeys(match.lower() for match in _BEAT.findall(raw)))
+    text, ended = split_end_marker(_BEAT.sub(" ", _FLAG.sub(" ", raw)))
+    return " ".join(text.split(" ")).strip() if beats else text.strip(), ended, flags, beats
+
+
+def asks_for_beats(template: str) -> bool:
+    """Whether a simulator prompt asks it to mark beats (simulator_v3 on)."""
+    return BEAT_MARKER in template
 
 
 def asks_for_flags(template: str) -> bool:
@@ -46,6 +60,7 @@ class SimTurn(BaseModel):
     ended: bool
     usage: Usage = NO_CALL
     flags: tuple[RuleKind, ...] | None = None  # the marked rules it acted on; None when the prompt doesn't ask
+    beats: tuple[str, ...] | None = None  # the ids of the beats it acted on; None when the prompt doesn't ask
 
 
 Conversation = list[tuple[Literal["user", "agent"], str]]
@@ -70,6 +85,7 @@ class Simulator:
         # flags are recorded only when the prompt asks for them (simulator_v2 on): an older prompt's
         # unflagged messages would otherwise read as scenarios that happened by themselves
         self._flagging = asks_for_flags(template)
+        self._marking = asks_for_beats(template)
 
     def start_session(self, session_no: int, earlier: Conversation) -> None:
         """Begin session `session_no`; `earlier` is everything said in the sessions before it."""
@@ -84,7 +100,14 @@ class Simulator:
     def next_message(self, turn: int, conversation: Conversation) -> SimTurn:
         flags_if_asked: tuple[RuleKind, ...] | None = () if self._flagging else None
         if turn == 1:
-            return SimTurn(text=self._persona.opening[self._session - 1], ended=False, flags=flags_if_asked)
+            # the opening is verbatim, so the persona file says which beats it acts on (first session only)
+            opening = self._persona.opening_beats if self._session == 1 else ()
+            return SimTurn(
+                text=self._persona.opening[self._session - 1],
+                ended=False,
+                flags=self._kinds(opening, ()) if self._flagging else None,
+                beats=opening if self._marking else None,
+            )
         prompt = render_prompt(self._template, self._persona, turn, self._max_turns, self._note)
         system = Message(role="system", content=prompt)
         # Roles are flipped: the simulator's own messages are its "assistant" turns.
@@ -93,9 +116,22 @@ class Simulator:
             for speaker, text in conversation
         ]
         result = self._client.complete("user_sim", [system, *flipped])
-        text, ended, flags = split_markers(result.text)  # markers never reach the agent, whatever the prompt
+        text, ended, flags, marked = split_all_markers(result.text)  # markers never reach the agent, whatever the prompt
+        beats = tuple(b for b in marked if b in self._persona.beats)  # an id the script doesn't have is dropped
         usage = Usage(tokens_in=result.tokens_in, tokens_out=result.tokens_out, latency_ms=result.latency_ms, calls=1)
-        return SimTurn(text=text, ended=ended, usage=usage, flags=flags if self._flagging else None)
+        return SimTurn(
+            text=text,
+            ended=ended,
+            usage=usage,
+            flags=self._kinds(beats, flags) if self._flagging else None,
+            beats=beats if self._marking else None,
+        )
+
+    def _kinds(self, beats: tuple[str, ...], flags: tuple[RuleKind, ...]) -> tuple[RuleKind, ...]:
+        """The flags of a message: those it marked itself, and the kind of every beat it marked, so a
+        challenge marked only as a beat still counts as reached."""
+        from_beats = {self._persona.beats[b].kind for b in beats}
+        return tuple(kind for kind in FLAG_MARKERS if kind in flags or kind in from_beats)
 
 
 def render_prompt(template: str, persona: Persona, turn: int, max_turns: int, session_note: str = "") -> str:
@@ -109,7 +145,8 @@ def render_prompt(template: str, persona: Persona, turn: int, max_turns: int, se
         goal=persona.goal.strip(),
         style=persona.style.strip(),
         hidden_facts=_bullets(persona.hidden_facts) or "(none)",
-        script=_bullets([_rule(rule, flagging) for rule in persona.script]) or "(none)",
+        traits=_bullets(persona.traits) or "(none)",
+        script=_bullets([_rule(rule, flagging, asks_for_beats(template)) for rule in persona.script]) or "(none)",
         end_when="; or ".join(persona.end_when),
         session_note=session_note,
         turn=turn,
@@ -118,9 +155,11 @@ def render_prompt(template: str, persona: Persona, turn: int, max_turns: int, se
     return text.strip()
 
 
-def _rule(rule: ScriptRule, flagging: bool) -> str:
-    """One script rule for the prompt; with a flagging prompt, a marked rule is tagged with its kind."""
+def _rule(rule: ScriptRule, flagging: bool, marking: bool = False) -> str:
+    """One script rule for the prompt; with a flagging prompt, a marked rule is tagged with its kind, and
+    with a prompt that marks beats, a rule with an id is tagged with it."""
     tag = f"[{rule.kind.upper()}] " if flagging and rule.kind else ""
+    tag += f"[BEAT:{rule.id}] " if marking and rule.id else ""
     return f"{tag}When {rule.when}: {rule.do}"
 
 

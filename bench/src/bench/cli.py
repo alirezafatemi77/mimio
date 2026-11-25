@@ -4,12 +4,14 @@ import argparse
 import sys
 from pathlib import Path
 
+from bench.calibrate import build, calibration_report, client_config, compare_reviews, dry_run, roles_for, run_calibration, setup
 from bench.check_models import check_models
 from bench.compare import check_targets
 from bench.config import Config, load_config
 from bench.dry_run import dry_run_report
 from bench.errors import BenchError
 from bench.env import load_env
+from bench.files import write_atomic
 from bench.llm import Provider, real_provider
 from bench.rejudge import judge_run
 from bench.report import write_outputs
@@ -50,9 +52,25 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     report_cmd.add_argument("run_dir", type=Path)
     report_cmd.add_argument("--targets", help="judge the verdict by these criteria instead of the run's own")
     report_cmd.add_argument("--drift", type=Path, help="check this run's baseline against a reference run (§11.4)")
+    calibrate = commands.add_parser("calibrate", help="check judges against fixed, human-reviewed cases (calibration/)")
+    steps = calibrate.add_subparsers(dest="step", required=True)
+    cal_dir = argparse.ArgumentParser(add_help=False)
+    cal_dir.add_argument("--dir", type=Path, default=Path("calibration"), help="the calibration folder (default: calibration)")
+    build_cmd = steps.add_parser("build", parents=[cal_dir], help="write the case transcripts and blind review materials (no calls)")
+    build_cmd.add_argument("--runs", type=Path, default=Path("runs"), help="where the base runs are (default: runs)")
+    run_cal = steps.add_parser("run", parents=[cal_dir], help="judge every case with each config, under calibration.yaml's cap")
+    run_cal.add_argument("--configs", help="comma-separated configs, e.g. A,B,Bp,C (default: those not marked optional)")
+    run_cal.add_argument("--dry-run", action="store_true", help="print call counts and upper-bound costs; no API calls")
+    report_cal = steps.add_parser("report", help="rebuild a results folder's report.md from its saved replies (no calls)")
+    report_cal.add_argument("results_dir", type=Path)
+    reviews = steps.add_parser("reviews", parents=[cal_dir], help="compare two scorers' filled score sheets (no calls)")
+    reviews.add_argument("first", type=Path)
+    reviews.add_argument("second", type=Path)
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "calibrate":
+            return _calibrate(args, provider)
         if args.command == "judge":
             print(_judge(args, provider).describe())
             return 0
@@ -142,6 +160,34 @@ def _judge(args: argparse.Namespace, provider: Provider | None) -> RunSummary:
         folder.snapshot_rubric(config.rubric)
     folder.log_judging(record, args.rejudge_all)
     return judge_run(folder, record, provider)
+
+
+def _calibrate(args: argparse.Namespace, provider: Provider | None) -> int:
+    if args.step == "report":
+        out = args.results_dir.resolve()
+        write_atomic(out / "report.md", calibration_report(out))
+        print(f"Wrote {out / 'report.md'}")
+        return 0
+    folder = args.dir.resolve()
+    if args.step == "build":
+        print(build(folder, args.runs.resolve()))
+        return 0
+    if args.step == "reviews":
+        print(compare_reviews(folder, args.first, args.second))
+        return 0
+    names = _split_names(args.configs) if args.configs else None
+    if args.dry_run:
+        print(dry_run(folder, names))
+        return 0
+    if provider is None:
+        s = setup(folder, names)  # checks everything before the provider is made
+        provider = _real_provider(client_config(s.calibration, roles_for(s.calibration, s.configs)))
+    out, failures = run_calibration(folder, names, provider)
+    print(f"Wrote {out / 'report.md'}")
+    if failures:
+        more = f" (and {len(failures) - 1} more)" if len(failures) > 1 else ""
+        raise BenchError(f"calibration stopped: {failures[0]}{more}. What was judged is saved in {out}")
+    return 0
 
 
 def _split_names(value: str) -> list[str]:

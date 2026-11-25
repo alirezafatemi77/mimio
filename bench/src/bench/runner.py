@@ -15,7 +15,7 @@ from bench.files import read_prompt
 from bench.judge import Judge, judge_factory
 from bench.llm import BudgetExhausted, LLMClient, Provider
 from bench.parallel import raise_if_failed, run_in_parallel
-from bench.personas import Persona, load_personas, select_personas
+from bench.personas import Persona, load_personas, personas_dir, select_personas
 from bench.report import write_outputs_after
 from bench.run_folder import RunFolder, RunRecord, Slot
 from bench.simulator import Conversation, Simulator
@@ -37,7 +37,7 @@ def resolve_selection(
     unpriced = config.unpriced_models()
     if unpriced:
         raise BenchError(f"no price in prices_usd_per_mtok for: {', '.join(unpriced)}")
-    every_persona = load_personas(root / "personas")
+    every_persona = load_personas(personas_dir(root, config.run.persona_set))
     personas = select_personas(every_persona, persona_ids) if persona_ids else every_persona
     return config, personas, len(personas) == len(every_persona)
 
@@ -58,7 +58,7 @@ def run_bench(
     folder = RunFolder.create(root / "runs", label)
     record = RunRecord(config, agent_names, [p.id for p in personas], targets=targets, full_persona_set=full_set)
     folder.write_record(record, label)
-    folder.snapshot_personas(personas, root / "personas")  # later judging uses exactly these
+    folder.snapshot_personas(personas, personas_dir(root, config.run.persona_set))  # later judging uses exactly these
     folder.snapshot_rubric(config.rubric)  # the report reads its status as it was when judged
     client = LLMClient(config, provider, folder.calls_log, folder.cost_file)  # writes cost.json
     finished = False
@@ -154,7 +154,7 @@ def _play(
                     if sim.ended and not sim.text:
                         ended_by = "simulator"  # left without a last message
                         break
-                    write(_message(session, turn, "user", sim.text, sim.usage, {}) | _flags(sim.flags))
+                    write(_message(session, turn, "user", sim.text, sim.usage, {}) | _flags(sim.flags) | _beats(sim.beats))
                     conversation.append(("user", sim.text))
                     # The agent answers every message, the last one too, so any agent with memory has the
                     # whole session (§8: the full session-1 transcript in session 2).
@@ -183,6 +183,12 @@ def _play(
 def _flags(flags: tuple[str, ...] | None) -> dict[str, Any]:
     """A user message's flags: the marked rules it acted on. Left out when the prompt doesn't ask for them."""
     return {} if flags is None else {"flags": list(flags)}
+
+
+def _beats(beats: tuple[str, ...] | None) -> dict[str, Any]:
+    """A user message's beats: the ids of the scripted moments it acted on (§19 v23). Left out when the
+    prompt doesn't ask for them."""
+    return {} if beats is None else {"beats": list(beats)}
 
 
 def _message(session: int, turn: int, role: str, text: str, usage: Usage, meta: dict[str, Any]) -> dict[str, Any]:

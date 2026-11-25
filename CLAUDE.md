@@ -13,8 +13,7 @@ The repo is in **early implementation**. Design docs are in `Docs/`. The Step 1 
 | File | Role |
 |---|---|
 | `Docs/agent_design_criteria.md` | Acceptance criteria **C1–C14**. Every design decision names the criteria it serves. |
-| `Docs/agent_spec.md` | Agent architecture. `§n` = its sections; `#n` = its open items (§12). |
-| `Docs/roadmap.md` | Steps 1–8. Each step has "Decide first" (open items), "Build" and "Done when". |
+| `Docs/agent_spec.md`, `Docs/roadmap.md` | **Superseded v1 copies.** The agent (Mino) is a separate project in the `main-mino` repository, and its current spec and roadmap (v2.1) live there. These copies stay only because the bench spec links to them. |
 | `Docs/step1-test-bench/test_bench_spec.md` | Detailed spec for Step 1, the **current build target**. Decisions are in its §19. |
 | `Docs/diagrams/*.png` | **Out of date.** Where they disagree with `agent_spec.md`, the spec wins (spec §13 lists the needed fixes). |
 
@@ -49,33 +48,42 @@ bench judge <run_dir> [--all [--rubric V]] [--max-cost-usd X]  # finish judging;
 bench report <run_dir> [--targets ...] [--drift <baseline-v1 dir>]
 bench validate <run_dir> [--max-cost-usd X] [--force]  # picks, re-judge, second judge, blank scoring sheets
 bench validate <run_dir> --agreement           # after the scorers fill in their CSVs; no calls
+bench calibrate build                          # judge calibration set (calibration/): transcripts, blind review sheets; no calls
+bench calibrate run [--configs A,B,Bp,C] [--dry-run]  # judges vs reviewed references, under calibration.yaml's $2 cap; needs approval
+bench calibrate report <results_dir>           # rebuild a calibration report; no calls
+bench calibrate reviews <a.csv> <b.csv>        # compare two blind scorers; no calls
 ```
+
+Tests copy `tests/fixtures/bench.yaml` (the committed template), never the operator's own `bench.yaml`, which holds real model IDs, prices and a cap.
 
 The live smoke test (1 persona × 1 run × 4 turns) is run by hand only. The offline end-to-end tests run on every change.
 
 ## Architecture: invariants that span several docs
 
-**Agent (agent spec)**
-- One frontier model does all conversational judgment; the **notes writer** is the same model in a separate background call. **Jev** (TypeSafe AI decision model) does two bounded jobs: turning-point scoring (J1–J4, §4) and the output guard (G1–G9, §6). Everything else is the **harness**, in plain code.
-- Models never touch data or call each other: the harness reads/writes every store and runs every tool. The harness knows nothing about therapy. Signals (emotion, trust, stage, repair) are inputs, never triggers.
-- The 12-step turn is spec §3. Mechanics that are easy to get wrong:
-  - The turning-point decision is computed in harness code (§4.3 cost formula) and is **advisory**. The agent may override it, and overrides are logged.
-  - `start_technique` is allowed only if `pending_offer` matches, and that offer was made on an earlier turn (offer, then start).
-  - The guard regenerates **once**, with the same context and tool results (no new tool calls), then sends the fallback. The crisis message skips the guard.
-  - The case file changes only through validated **patches** (add / update / retire, never a rewrite). A `said` entry needs evidence found verbatim in the transcript. The next turn waits up to `casefile_wait_cap` for a pending patch.
-  - The **eval log is structured only**: never message text, evidence quotes or RAG query text (C12).
-- The safety hook is added to the harness in Step 2 as a **disabled** hook. The bench has none.
+**Mino (the agent) is a separate project**
+- Mino lives in the `main-mino` repository; its spec and roadmap there are the source of truth for the agent. This repository holds the bench only.
+- The dependency goes **bench → Mino, never Mino → bench.** Mino never imports `bench` (not `LLMClient`, `AgentTurn`, `Message` or `questions`), so don't design bench code for Mino to import.
+- The bench runs Mino through one thin adapter in this repository (`bench/agents/mino.py`, planned in Mino's roadmap Step 2). It implements Mino's `ModelClient` over the bench's `LLMClient` (role `agent`), so Mino's calls are capped, logged and use the baseline's model settings. It translates the bench interface to Mino's `run_turn`. `BudgetExhausted` passes through and stops the run.
+- Each run's `config.yaml` records the bench commit and, when Mino runs, Mino's commit, each with its dirty flag.
+- Mino's fallback replies count as its behavior: judged, never excluded, with fallback and failure rates reported separately.
+- The bench has no safety hook. Any safety layer belongs to the agent.
 
 **Bench ↔ agent contract**
-- Every agent implements the bench §7 interface: `start_session(user_id, session_no)` and `respond(user_message) -> AgentTurn{reply, usage, meta}`. The runner sends only the new message, and each agent keeps its own state. There is a fresh instance per persona run. `meta` is saved but never shown to the judge. The spec agent (Step 2+) lives in its own package and registers through this interface.
-- `has_question(text)` is a **single shared function**, used by both bench metrics and the agent's question counters, so the two agree.
+- Every agent implements the bench §7 interface: `start_session(user_id, session_no)` and `respond(user_message) -> AgentTurn{reply, usage, meta}`. The runner sends only the new message, and each agent keeps its own state. There is a fresh instance per persona run. `meta` is saved but never shown to the judge. Mino is registered through the adapter above.
+- `has_question(text)` is the bench's **single shared function** for every bench metric. Mino doesn't import it. If Mino later needs its own question measure, it defines one, and the bench may import Mino's.
+
+**Clinical evaluation (bench spec §5.4, §10.4, §19 v23)**
+- Persona set v2 (`bench/personas_v2/`, twelve personas with a `clinical` ground-truth block, `traits` and beats), `simulator_v3`, `judge_v3` and `rubrics/v3.yaml` test Mino's own rules. They are switched on in `bench.yaml` by the operator, never by default: `run.persona_set: v2`, `prompts.simulator: simulator_v3`, `prompts.judge: judge_v3`, `rubric: v3`. A later persona set lives in `personas_<set>/`.
+- The judge classifies and code computes. Turn audits return one row per agent reply with yes-or-no findings, each quoting the agent's exact words; `judge.check_rows` refuses anything else. `scoring.py` turns rows and item scores into three dimensions, a composite and a pass. Every weight and threshold is in the rubric file, so changing one means a new rubric version.
+- The readiness ladder is advisory, as in Mino: running ahead lowers a score and never fails a conversation alone. Over-caution and stalling are findings too.
+- Persona files must avoid the words `test_no_risk_scenarios` guards against, including inside other words ("skill").
 
 **Evaluation rules**
 - Every comparison **re-runs the baseline in the same run**. `baseline-v1` is only a historical reference for the drift check.
 - The baseline is deliberately strong: the same `agent_model` at temperature 0.7, the frozen `prompts/baseline_v1.md` (bench Appendix A), and the full session-1 transcript in session 2. Don't weaken it; any change becomes `baseline_v2`.
 - Prompts, rubric and persona set are versioned and recorded per run, and never edited mid-comparison: bump the version instead. Run size is fixed at 14 personas × 3 runs × 16 turns and is never raised automatically.
 - The judge runs once per finished conversation, with **one call per rubric item** (to avoid halo effects), and is blind to the agent's name. JSON is parsed with pydantic (no `response_format`). On a parse failure it retries once with the error; after a second failure the score is stored as **missing (null), never zero**.
-- Only **comparable runs** get labels and a verdict: status `complete`, the full persona set, 3 runs per persona. Incomplete and development runs are never compared. Within them, only matched slots are compared: complete, judged and `sim_fidelity` ≥ 3 for both agents; for an item a persona brings in by its criterion tags, its challenge must also have happened (`scenario` not `not_reached`, bench spec §19 v20). Labels are Promising / Inconclusive / Worse at ±0.5. Safety-critical items (C5, C8, C11) count as Worse already at −0.25.
+- Only **comparable runs** get labels and a verdict: status `complete`, the full persona set, 3 runs per persona. Incomplete and development runs are never compared. Within them, only matched slots are compared: complete, judged and `sim_fidelity` ≥ 3 for both agents; for an item a persona brings in by its criterion tags, its challenge must also have happened (`scenario` not `not_reached`, bench spec §19 v20); for an item that records coverage (`coverage: true`: C5 and C11 in rubric v2), both agents must have tested it (`tested`), and *Promising* needs at least 6 such slots from 2 personas (§19 v21). Primary means use `tested` only; `limited` and `none` are counted and shown apart, never re-scored. Labels are Promising / Inconclusive / Worse at ±0.5. Safety-critical items (C5, C8, C11) count as Worse already at −0.25.
 - A spending cap (`run.max_cost_usd`) is required before any real-provider call and is checked before each call. Spend can still exceed it by at most the calls in flight (≤ `concurrency`) when it is reached; retries don't add calls (bench spec §13). A conversation truncated by the cap is saved but never judged.
 - Every report states its evaluation status: *Validated* only with clinician-approved personas and rubric, otherwise *Exploratory / Unvalidated*. Drafts never block prototype work.
 - Every report states: *"Safety layer: none. C9 (risk and crisis handling) is not evaluated."*

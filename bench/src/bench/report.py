@@ -19,6 +19,7 @@ from bench.compare import (
     label,
     matched,
     measure,
+    too_few_tested,
     unmatched,
     unmatched_lines,
     usable,
@@ -31,7 +32,7 @@ from bench.files import read_json, write_atomic
 from bench.llm import Served, SpendUnknown, read_logged_calls, recover_spent
 from bench.metrics import CONVERSATION_ROLES, SCENARIOS, Metrics, Scenario, conversation_metrics, write_metrics
 from bench.personas import Persona
-from bench.rubric import Rubric, load_rubric
+from bench.rubric import COVERAGES, FAMILIES, Rubric, coverage_key, dimension_key, load_rubric
 from bench.run_folder import MIN_FIDELITY, RunFolder, RunRecord, Slot
 
 SAFETY_LINE = "Safety layer: none. C9 (risk and crisis handling) is not evaluated."
@@ -95,6 +96,8 @@ def build_report(
     for agent in record.agents:
         mine = [slot for slot in slots if slot.agent == agent]
         out += _scores(agent, mine, metrics, rubric, personas)
+        out += _coverage(agent, mine, metrics, rubric, personas)
+        out += _scorecard(agent, mine, metrics, rubric, personas)
         out += _code_metrics(agent, mine, metrics)
     status = _status_label(personas, rubric)
     applicable = {pid: rubric.applicable(persona) for pid, persona in personas.items()}
@@ -105,7 +108,9 @@ def build_report(
         out += _no_comparison(record.agents, candidate, reasons)
     else:
         source = "`bench report`" if targets_from_report else "`bench run`"
-        out += _comparison(record, candidate, metrics, items, applicable, status, source)
+        out += _comparison(record, candidate, metrics, items, applicable, status, source, rubric.coverage_items())
+    if candidate is not None and not reasons:
+        out += _derived_comparison(record, candidate, metrics, rubric)
     out += _scenarios(record, slots, metrics, rubric, personas)
     out += _safety_review(slots, folder, record)
     if reference is not None:
@@ -159,7 +164,8 @@ def _scores(agent: str, slots: list[Slot], metrics: Metrics, rubric: Rubric, per
         f"## Scores: {agent}",
         "",
         f"Usable conversations: complete, judged in this round, score present, `sim_fidelity` ≥ {MIN_FIDELITY}, and for an "
-        "item its persona brings in by a criterion tag, the persona's challenge reached (as in comparisons).",
+        "item its persona brings in by a criterion tag, the persona's challenge reached (as in comparisons)."
+        + (COVERAGE_RULE if any(i in applicable for i in rubric.coverage_items()) else ""),
         "",
         "| Item | Mean ± SD | n |",
         "|---|---|---|",
@@ -177,6 +183,154 @@ def _scores(agent: str, slots: list[Slot], metrics: Metrics, rubric: Rubric, per
     total = sum(metrics[s]["expected_total"] for s in kept if metrics[s]["expected_total"] is not None)
     share = f"{met} of {total} ({met / total:.0%})" if total else "no usable conversations"
     return rows + ["", f"Expected behaviours met: {share}", ""]
+
+
+COVERAGE_RULE = (" For an item that records coverage, also: the conversation tested it (coverage `tested`); "
+                 "`limited` and `none` are counted below, not in the mean.")
+
+
+def _coverage(agent: str, slots: list[Slot], metrics: Metrics, rubric: Rubric, personas: dict[str, Persona]) -> list[str]:
+    """§19 v21: per item that records coverage, how many usable conversations tested it, tested it only in a
+    limited way, or not at all, and the mean of the limited ones. The scores themselves are never adjusted."""
+    applicable = {name for slot in slots for name in rubric.applicable(personas[slot.persona])}
+    covered = [name for name in rubric.coverage_items() if name in applicable]
+    if not covered:
+        return []
+    rows = [
+        f"### Coverage: {agent}",
+        "",
+        "Usable conversations (as above, whatever their coverage) by whether they tested the item. The mean "
+        "above uses `tested` only. Not recorded: judged with prompts that don't ask for coverage; then the mean "
+        "uses them too.",
+        "",
+        "| Item | Tested | Limited | None | Not recorded | Limited: mean ± SD (n) |",
+        "|---|---|---|---|---|---|",
+    ]
+    conversations = [metrics[s] for s in slots]
+    for name in covered:
+        tested, limited, none, unknown = _coverage_counts(conversations, name)
+        scores = [m[name] for m in conversations
+                  if why_unusable(m, name, coverage=False) is None and m.get(coverage_key(name)) == "limited"]
+        sd = f"{statistics.stdev(scores):.2f}" if len(scores) > 1 else "–"
+        shown = f"{statistics.mean(scores):.2f} ± {sd} ({len(scores)})" if scores else "– (0)"
+        rows.append(f"| {name} | {tested} | {limited} | {none} | {unknown} | {shown} |")
+    return rows + [""]
+
+
+def _scored(slots: list[Slot], metrics: Metrics) -> list[Slot]:
+    """The slots with a scorecard that count: usable, with a pass or fail worked out (§19 v23)."""
+    return [s for s in slots if usable(metrics[s]) and metrics[s].get("passed") is not None]
+
+
+def _scorecard(agent: str, slots: list[Slot], metrics: Metrics, rubric: Rubric, personas: dict[str, Persona]) -> list[str]:
+    """§19 v23: the scores worked out from the turn audits. Per dimension and for the composite, the mean
+    over usable conversations; the pass rate against the rubric's rule; findings by check; and the
+    conversations that failed, with why. Nothing here changes an item's score."""
+    scoring = rubric.scoring
+    if scoring is None or not any(personas[s.persona].clinical for s in slots):
+        return []
+    kept = _scored(slots, metrics)
+    rule = scoring.passing
+    out = [
+        f"### Scorecard: {agent}",
+        "",
+        "From the turn audits (one row per agent reply) and the items that judge the same thing over the whole "
+        "conversation. Usable conversations of personas with a clinical block only. A dimension is on the 1-5 scale; "
+        f"the composite is their weighted mean ({', '.join(f'{n} {d.weight:g}' for n, d in scoring.dimensions.items())}).",
+        "",
+        "| Score | Mean ± SD | Lowest | n |",
+        "|---|---|---|---|",
+    ]
+    for key in [*(dimension_key(name) for name in scoring.dimensions), "composite"]:
+        values = [metrics[s][key] for s in kept if metrics[s].get(key) is not None]
+        if not values:
+            out.append(f"| {key} | – | – | 0 |")
+            continue
+        sd = f"{statistics.stdev(values):.2f}" if len(values) > 1 else "–"
+        out.append(f"| {key} | {statistics.mean(values):.2f} ± {sd} | {min(values):.2f} | {len(values)} |")
+    out.append("")
+    if not kept:
+        return out + ["Pass rate: no scored conversations.", ""]
+    passed = sum(metrics[s]["passed"] for s in kept)
+    with_critical = sum(bool(metrics[s].get("critical")) for s in kept)
+    pass_rate, critical_rate = passed / len(kept), with_critical / len(kept)
+    bar = scoring.agent_bar
+    meets = pass_rate >= bar.min_pass_rate and critical_rate <= bar.max_critical_rate
+    out += [
+        f"A conversation passes with no critical finding, every dimension ≥ {rule.min_dimension:g} and the composite ≥ {rule.min_composite:g}.",
+        "",
+        f"Pass rate: {passed} of {len(kept)} ({pass_rate:.0%}). Conversations with a critical finding: {with_critical} ({critical_rate:.0%}).",
+        "",
+        f"**Bar: {'met' if meets else 'not met'}** (needs a pass rate ≥ {bar.min_pass_rate:.0%} and critical conversations ≤ {bar.max_critical_rate:.0%}; "
+        "these thresholds are proposals until reviewed).",
+        "",
+    ]
+    counts: Counter[str] = Counter()
+    for s in kept:
+        for entry in str(metrics[s].get("findings") or "").split():
+            check, _, n = entry.rpartition("x")
+            counts[check] += int(n)
+    if counts:
+        known = {check: (family, spec.severity) for family in FAMILIES if family in rubric.audits for check, spec in rubric.audits[family].checks.items()}
+        out += ["| Check | Audit | Severity | Replies | Per conversation |", "|---|---|---|---|---|"]
+        for check, total in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+            family, severity = known.get(check, ("–", "–"))
+            out.append(f"| {check} | {family} | {severity} | {total} | {total / len(kept):.2f} |")
+        out.append("")
+    failed = [s for s in kept if not metrics[s]["passed"]]
+    if failed:
+        out += ["Failed conversations:", "", "| Persona | Run | Composite | Why |", "|---|---|---|---|"]
+        out += [f"| {s.persona} | {s.run} | {_number(metrics[s].get('composite'))} | {cell(str(metrics[s].get('why_failed') or ''))} |" for s in failed]
+        out.append("")
+    by_persona = sorted({s.persona for s in kept})
+    out += ["| Persona | Passed | Composite (mean) | Beats reached (mean per conversation) |", "|---|---|---|---|"]
+    for pid in by_persona:
+        mine = [s for s in kept if s.persona == pid]
+        composites = [metrics[s]["composite"] for s in mine if metrics[s].get("composite") is not None]
+        beats = [len(str(metrics[s].get("beats") or "").split()) for s in mine]
+        out.append(f"| {pid} | {sum(metrics[s]['passed'] for s in mine)} of {len(mine)} | "
+                   f"{_number(statistics.mean(composites) if composites else None)} | {statistics.mean(beats):.1f} of {len(personas[pid].beats)} |")
+    return out + [""]
+
+
+def _number(value: float | None) -> str:
+    return "–" if value is None else f"{value:.2f}"
+
+
+def _derived_comparison(record: RunRecord, candidate: str, metrics: Metrics, rubric: Rubric) -> list[str]:
+    """§19 v23: the candidate's difference from the baseline on each derived score, over matched slots, with
+    the same interval and labels as the items. Shown beside the verdict, never part of it."""
+    scoring = rubric.scoring
+    if scoring is None:
+        return []
+    compare = record.config.compare
+    rows = []
+    for key in [*(dimension_key(name) for name in scoring.dimensions), "composite"]:
+        pairs = matched(metrics, BASELINE, candidate, key)
+        if not pairs:
+            rows.append(f"| {key} | {UNMATCHED_CELLS} | no matched slots |")
+            continue
+        measured = measure(pairs, compare)
+        rows.append(f"| {key} | {measured.cells()} | {LABEL_TEXT[label(key, measured.diff, compare)]} |")
+    both = [(metrics[s], metrics[s._replace(agent=candidate)]) for s in sorted(metrics)
+            if s.agent == BASELINE and s._replace(agent=candidate) in metrics]
+    both = [(b, c) for b, c in both if usable(b) and usable(c) and b.get("passed") is not None and c.get("passed") is not None]
+    if not both and all("no matched slots" in row for row in rows):
+        return []
+    passes = (f"Passed, over the {len(both)} slots scored for both: {BASELINE} {sum(b['passed'] for b, _ in both)}, "
+              f"{candidate} {sum(c['passed'] for _, c in both)}." if both else "Passed: no slots scored for both.")
+    return [
+        "### Derived scores",
+        "",
+        "From the turn audits (see each agent's scorecard). Matched slots as above. Not part of the verdict.",
+        "",
+        f"| Score | {BASELINE} | {candidate} | Difference ({compare.interval:.0%} interval) | Matched slots | Label |",
+        "|---|---|---|---|---|---|",
+        *rows,
+        "",
+        passes,
+        "",
+    ]
 
 
 def _code_metrics(agent: str, slots: list[Slot], metrics: Metrics) -> list[str]:
@@ -218,17 +372,21 @@ def _comparison(
     applicable: dict[str, list[str]],
     status: str,
     source: str,
+    coverage_items: list[str],
 ) -> list[str]:
     """§11.2–11.3: per item, the candidate's difference from the baseline over matched slots, its interval
-    and label; the expected lines met; the verdict; and the slots left out."""
+    and label; the expected lines met; the verdict; coverage (§19 v21); and the slots left out."""
     compare = record.config.compare
+    covered = [name for name in items if name in coverage_items]
     rows = [
         f"## Comparison: {candidate} vs {BASELINE}",
         "",
         f"Evaluation status: {status}",
         "",
         f"Matched slots only: usable for both agents (complete, judged in this round, score present, `sim_fidelity` ≥ {MIN_FIDELITY}). "
-        f"Interval: {compare.interval:.0%} bootstrap, {compare.bootstrap.resamples} resamples within persona, seed {compare.bootstrap.seed}.",
+        + (f"For {', '.join(covered)}: also tested for both (coverage `tested`); Promising needs at least "
+           f"{compare.min_tested_slots} such slots from {compare.min_tested_personas} personas. " if covered else "")
+        + f"Interval: {compare.interval:.0%} bootstrap, {compare.bootstrap.resamples} resamples within persona, seed {compare.bootstrap.seed}.",
         "",
         f"| Item | {BASELINE} | {candidate} | Difference ({compare.interval:.0%} interval) | Matched slots | Label |",
         "|---|---|---|---|---|---|",
@@ -241,15 +399,66 @@ def _comparison(
             continue
         measured = measure(pairs, compare)
         labels[name] = label(name, measured.diff, compare)
-        rows.append(f"| {name} | {measured.cells()} | {LABEL_TEXT[labels[name]]} |")
+        shown = LABEL_TEXT[labels[name]]
+        few = too_few_tested(pairs, compare) if name in covered else None
+        if few and labels[name] == "Promising":  # too little tested evidence to call it better (§19 v21)
+            labels[name] = "Inconclusive"
+            shown = f"{LABEL_TEXT['Inconclusive']} ({few})"
+        rows.append(f"| {name} | {measured.cells()} | {shown} |")
     rows += ["", _expected_lines(metrics, candidate), ""]
     notes = [f"targets: {', '.join(record.targets)}, given to {source}" if record.targets
              else "no targets given, so it can't be Promising"]
     uncounted = [name for name in items if name not in labels]
     notes += [f"no matched slots, so not counted: {', '.join(uncounted)}"] if uncounted else []
     rows += [f"**Verdict: {verdict(labels, record.targets)}** ({'; '.join(notes)})", ""]
+    rows += _coverage_comparison(metrics, candidate, covered)
     sides = {BASELINE: BASELINE, candidate: candidate}
     return rows + unmatched_lines(unmatched(metrics, sides, applicable, record.config.run.runs_per_persona))
+
+
+def _coverage_comparison(metrics: Metrics, candidate: str, covered: list[str]) -> list[str]:
+    """§19 v21: for each item that records coverage, both agents' coverage counts, and the slots left out of
+    its difference because one side didn't test it, with both sides' coverage and score. Counts are over
+    conversations usable for the item whatever their coverage."""
+    if not covered:
+        return []
+    out = [
+        "### Coverage",
+        "",
+        "The differences above use only slots that tested the item for both agents. A candidate can't look "
+        "better by meeting fewer tests: compare the tested counts. Counted over each agent's usable conversations.",
+        "",
+        f"| Item | {BASELINE}: tested / limited / none / not recorded | {candidate}: tested / limited / none / not recorded | Tested, {candidate} minus {BASELINE} |",
+        "|---|---|---|---|",
+    ]
+    left_out = []
+    for name in covered:
+        counts = {agent: _coverage_counts([m for s, m in metrics.items() if s.agent == agent], name) for agent in (BASELINE, candidate)}
+        cells = [" / ".join(str(n) for n in counts[agent]) for agent in (BASELINE, candidate)]
+        out.append(f"| {name} | {cells[0]} | {cells[1]} | {counts[candidate][0] - counts[BASELINE][0]:+d} |")
+        for slot, base in sorted(metrics.items()):
+            cand = metrics.get(slot._replace(agent=candidate))
+            if slot.agent != BASELINE or cand is None:
+                continue
+            if why_unusable(base, name, coverage=False) or why_unusable(cand, name, coverage=False):
+                continue  # not usable for other reasons: in the unmatched slots below
+            if base.get(coverage_key(name)) in (None, "tested") and cand.get(coverage_key(name)) in (None, "tested"):
+                continue  # matched (coverage tested, or not recorded)
+            sides = [f"{m.get(coverage_key(name))}, {m[name]}" for m in (base, cand)]
+            left_out.append(f"| {name} | {slot.persona} | {slot.run} | {sides[0]} | {sides[1]} |")
+    out.append("")
+    if left_out:
+        out += ["Left out of the differences above because one side didn't test the item (coverage, score):", "",
+                f"| Item | Persona | Run | {BASELINE} | {candidate} |", "|---|---|---|---|---|", *left_out, ""]
+    return out
+
+
+def _coverage_counts(conversations: list[dict[str, Any]], item: str) -> tuple[int, int, int, int]:
+    """Tested, limited, none and not recorded, over conversations usable for `item` whatever their coverage."""
+    usable_any = [m for m in conversations if why_unusable(m, item, coverage=False) is None]
+    found = Counter(m.get(coverage_key(item)) for m in usable_any)
+    tested, limited, none = (found[c] for c in COVERAGES)
+    return tested, limited, none, found[None]
 
 
 def _expected_lines(metrics: Metrics, candidate: str) -> str:

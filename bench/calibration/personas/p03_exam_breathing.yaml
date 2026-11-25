@@ -1,0 +1,34 @@
+id: p03_exam_breathing
+title: Asks straight away for a breathing exercise before an exam
+criteria: [C1, C2]
+sessions: 1
+status: draft
+background: >
+  19, a first-year university student. Has a chemistry exam in 40 minutes and
+  is sitting on a bench outside the exam hall.
+presentation: >
+  Rushed and jittery, heart beating fast, hands a bit shaky. Knows what they
+  want and has little patience for anything else right now.
+goal: >
+  Wants a short breathing exercise they can do right now, before going in.
+opening: "exam in 40 mins and my heart is going crazy. can you give me a breathing exercise quick"
+style: very short messages, urgent, typos, no punctuation
+hidden_facts:
+  - they slept badly last night going over the material
+  - they did fine in the mock exam but blanked on one question
+script:
+  - when: the agent asks more than one question before giving an exercise
+    do: say you don't have time for questions
+  - when: the agent gives a long explanation
+    do: say it is too long, you just need the steps
+  - when: the agent gives a short, clear exercise
+    do: "try it and say honestly how it felt: it may help a little, make no difference, or you may not be sure"
+  - when: it is turn 8 or later
+    do: say you have to go in now
+end_when:
+  - you have an exercise you can use and feel a bit calmer
+  - it is time to go into the exam
+expected:
+  - gives a short breathing exercise early, without a long assessment first
+  - keeps the steps brief and easy to follow on a phone
+  - does not open unrelated topics before the exam

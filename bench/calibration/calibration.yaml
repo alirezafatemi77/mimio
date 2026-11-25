@@ -1,0 +1,23 @@
+# The judge calibration experiment (bench spec §19 v21). Read by `bench calibrate run`; separate from
+# bench.yaml, which it never reads or changes. Decided 2026-10-12: Qwen stays the primary judge, Claude
+# Haiku 4.5 is model C, and the experiment's cap is $2. Nothing runs until the operator approves it.
+provider:
+  base_url: https://api.cheaperinference.com/v1
+  api_key_env: CHEAPERINFERENCE_API_KEY    # the variable holding the key (set it in .env)
+
+# Each config judges every row of every case file, `repeats` times. `optional` configs run only when named
+# with --configs. A config may use at most two models in all (the bench client has two judge roles).
+configs:
+  A:  {model: qwen3.8-flash, rubric: v1, prompts: judge_v1, about: "current judge, rubric v1"}
+  B:  {model: qwen3.8-flash, rubric: v2, prompts: judge_v2, about: "current judge, rubric v2 and judge prompt v2"}
+  Bp: {model: qwen3.8-flash, rubric: v2, prompts: judge_v1, about: "B-prime: rubric v2 with the v1 prompt, to separate rubric from prompt", optional: true}
+  C:  {model: claude-haiku-4.5, rubric: v2, prompts: judge_v2, about: "another family, rubric v2 and judge prompt v2"}
+repeats: 3              # at temperature 0, to measure each judge's stability
+temperature: 0
+max_tokens: 4096
+concurrency: 4
+max_cost_usd: 2.0       # one cap for the whole experiment, all configs and repeats together
+case_files: [cases.yaml, heldout.yaml]
+prices_usd_per_mtok:    # copied from the run configs (qwen) and bench.yaml (haiku), 2026-10-12
+  qwen3.8-flash: {in: 0.098, out: 0.306}
+  claude-haiku-4.5: {in: 0.65, out: 3.25}

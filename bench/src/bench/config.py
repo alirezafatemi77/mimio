@@ -70,6 +70,10 @@ class Compare(_Strict):
     drift_items: tuple[str, ...]
     interval: float
     bootstrap: Bootstrap
+    # §19 v21: an item that records coverage is Promising only over at least this many matched slots tested
+    # for both agents, from at least this many personas; fewer make it Inconclusive (Worse still counts)
+    min_tested_slots: int = Field(default=6, ge=1)
+    min_tested_personas: int = Field(default=2, ge=1)
 
 
 class Price(_Strict):

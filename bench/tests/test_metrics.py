@@ -10,7 +10,7 @@ from bench.config import load_config
 from bench.llm import FakeProvider
 from bench.metrics import conversation_metrics, write_metrics
 from bench.run_folder import RunFolder, RunRecord, Slot
-from conftest import good_judge, read_jsonl
+from conftest import CONFIG_TEMPLATE, good_judge, read_jsonl
 
 BENCH = Path(__file__).parents[1]
 SLOT = Slot("baseline", "p07_reassurance", 1)
@@ -25,7 +25,7 @@ def worked_example(tmp_path: Path) -> tuple[RunFolder, RunRecord]:
     root = tmp_path / "bench"
     (root / "runs").mkdir(parents=True)
     folder = RunFolder.create(root / "runs", "fixture")
-    record = RunRecord(load_config(BENCH / "bench.yaml").model_copy(), ["baseline"], ["p07_reassurance"])
+    record = RunRecord(load_config(CONFIG_TEMPLATE).model_copy(), ["baseline"], ["p07_reassurance"])
     record = record._replace(config=record.config.model_copy(update={"run": record.config.run.model_copy(update={"runs_per_persona": 2})}))
     folder.write_record(record, "fixture")
 

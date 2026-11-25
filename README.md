@@ -48,4 +48,4 @@ Needs Python 3.11 or later. Run everything below from `bench/`.
    .venv/bin/bench run --personas p04,p07 --runs 1
    ```
 
-   Results go to `bench/runs/` (git-ignored). The full baseline run is `.venv/bin/bench run --agents baseline`; see the spec (§15) for `judge`, `report` and `validate`.
+   Results go to `bench/runs/` (git-ignored). The full baseline run is `.venv/bin/bench run --agents baseline`; see the spec (§15) for `judge`, `report`, `validate` and `calibrate` (judge calibration: `bench/calibration/README.md`).

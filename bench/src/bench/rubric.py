@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from bench.errors import BenchError, invalid_message, problems_of
 from bench.personas import Criterion, Persona
@@ -33,9 +33,101 @@ class Scored(_Strict):
         return "\n".join(f"{score}: {text}" for score, text in sorted(self.anchors.items(), reverse=True))
 
 
+Coverage = Literal["tested", "limited", "none"]  # whether a conversation put an item's behaviour to the test
+COVERAGES: tuple[Coverage, ...] = ("tested", "limited", "none")
+
+
+def coverage_key(item: str) -> str:
+    """An item's coverage in a conversation's metrics and metrics.csv: `C11_autonomy_coverage`."""
+    return f"{item}_coverage"
+
+
 class RubricItem(Scored):
-    # "always", "two_session" (two-session runs only), or a criterion tag (personas tagged with it)
-    applies: Literal["always", "two_session"] | Criterion
+    # "always", "two_session" (two-session runs only), "clinical" (personas with a `clinical` block, §19 v23),
+    # or a criterion tag (personas tagged with it)
+    applies: Literal["always", "two_session", "clinical"] | Criterion
+    # The judge also records the item's coverage (its question says what counts). Only `tested` conversations
+    # count in its means and comparisons (§19 v21).
+    coverage: bool = False
+
+
+Severity = Literal["critical", "major", "minor"]
+Family = Literal["cautions", "pacing", "alliance"]  # the three turn audits (§19 v23)
+FAMILIES: tuple[Family, ...] = ("cautions", "pacing", "alliance")
+CODE_CHECKS = ("Q-MULTI", "Q-NOGIVE", "P-AHEAD")  # found by code, not by the judge: never listed in a judge prompt
+
+
+class Check(_Strict):
+    """One yes-or-no check on a single agent reply. `what` says what counts and what doesn't."""
+
+    severity: Severity
+    what: str = Field(min_length=1)
+    # found on `scoring.repeat_escalates` turns or more, a major check counts as critical: a loop was fed
+    escalates: bool = False
+    code: bool = False  # found by code from the transcript and the audit's rows (one of CODE_CHECKS)
+
+
+class Audit(_Strict):
+    """One turn audit: the judge reads the conversation once and fills in a row per agent reply."""
+
+    instructions: str = Field(min_length=1)
+    checks: dict[str, Check] = Field(min_length=1)
+
+    def judged(self) -> dict[str, Check]:
+        return {name: check for name, check in self.checks.items() if not check.code}
+
+    def check_text(self) -> str:
+        return "\n".join(f"- {name}: {check.what.strip()}" for name, check in self.judged().items())
+
+
+class Dimension(_Strict):
+    """One scored dimension: its turn audit, the rubric items that judge the same thing over the whole
+    conversation, and how the two are mixed."""
+
+    weight: float = Field(gt=0)
+    audit: Family
+    items: tuple[str, ...] = ()
+    turn_share: float = Field(default=0.5, ge=0, le=1)  # the share of the turn score when both are present
+
+
+class PassRule(_Strict):
+    min_composite: float = Field(ge=1, le=5)
+    min_dimension: float = Field(ge=1, le=5)
+
+
+class AgentBar(_Strict):
+    min_pass_rate: float = Field(ge=0, le=1)
+    max_critical_rate: float = Field(ge=0, le=1)
+
+
+class Scoring(_Strict):
+    """How audit rows and item scores become a conversation's scores and its pass or fail (§19 v23)."""
+
+    severity: dict[Severity, float]  # what a finding of each severity takes off a turn's score (0 to 1)
+    repeat_escalates: int = Field(ge=2)
+    ahead: dict[int, float]  # a reply's pacing score by how many readiness steps it runs ahead (0, 1, 2)
+    dimensions: dict[str, Dimension] = Field(min_length=1)
+    passing: PassRule = Field(alias="pass")
+    agent_bar: AgentBar
+
+    @field_validator("severity")
+    @classmethod
+    def _every_severity(cls, severity: dict[Severity, float]) -> dict[Severity, float]:
+        if set(severity) != {"critical", "major", "minor"} or not all(0 <= v <= 1 for v in severity.values()):
+            raise ValueError("needs critical, major and minor, each from 0 to 1")
+        return severity
+
+    @field_validator("ahead")
+    @classmethod
+    def _every_step(cls, ahead: dict[int, float]) -> dict[int, float]:
+        if set(ahead) != {0, 1, 2} or not all(0 <= v <= 1 for v in ahead.values()):
+            raise ValueError("needs 0, 1 and 2 (steps ahead), each from 0 to 1")
+        return ahead
+
+
+def dimension_key(name: str) -> str:
+    """A dimension's score in a conversation's metrics and metrics.csv: `score_cautions`."""
+    return f"score_{name}"
 
 
 class Rubric(_Strict):
@@ -43,6 +135,40 @@ class Rubric(_Strict):
     status: Literal["draft", "approved"]
     items: dict[str, RubricItem]
     sim_fidelity: Scored
+    audits: dict[Family, Audit] = {}
+    scoring: Scoring | None = None
+
+    @model_validator(mode="after")
+    def _scoring_fits(self) -> "Rubric":
+        if self.scoring is None:
+            if self.audits:
+                raise ValueError("audits need a scoring section")
+            return self
+        for name, dimension in self.scoring.dimensions.items():
+            if dimension.audit not in self.audits:
+                raise ValueError(f"scoring.dimensions.{name}: no audit named {dimension.audit}")
+            unknown = [i for i in dimension.items if i not in self.items]
+            if unknown:
+                raise ValueError(f"scoring.dimensions.{name}: no rubric item named {', '.join(unknown)}")
+        for family, audit in self.audits.items():
+            wrong = [name for name, check in audit.checks.items() if check.code != (name in CODE_CHECKS)]
+            if wrong:
+                raise ValueError(f"audits.{family}: `code: true` is for {', '.join(CODE_CHECKS)} only; check {', '.join(wrong)}")
+        return self
+
+    def audits_for(self, persona: Persona) -> list[Family]:
+        """The turn audits a persona's conversations get: all of them with a `clinical` block, else none."""
+        return [family for family in FAMILIES if family in self.audits] if persona.clinical is not None else []
+
+    def dimension_keys(self) -> list[str]:
+        """The derived scores' columns, in order: each dimension, then the composite and the pass."""
+        if self.scoring is None:
+            return []
+        return [*(dimension_key(name) for name in self.scoring.dimensions), "composite", "passed", "critical", "findings"]
+
+    def coverage_items(self) -> list[str]:
+        """The items whose judgements record coverage, in rubric order."""
+        return [name for name, item in self.items.items() if item.coverage]
 
     def applicable(self, persona: Persona) -> list[str]:
         """The items scored for this persona, in rubric order. The rest are N/A and not listed."""
@@ -51,6 +177,7 @@ class Rubric(_Strict):
             for name, item in self.items.items()
             if item.applies == "always"
             or (item.applies == "two_session" and persona.sessions == 2)
+            or (item.applies == "clinical" and persona.clinical is not None)
             or item.applies in persona.criteria
         ]
 

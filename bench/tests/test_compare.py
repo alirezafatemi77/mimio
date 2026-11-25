@@ -13,9 +13,9 @@ from bench.compare import Label, Pair, difference, interval, label, matched, ver
 from bench.config import Bootstrap, load_config
 from bench.llm import FakeProvider, ProviderRequest
 from bench.run_folder import Slot
-from conftest import BENCH, EditConfig, add_persona, good_judge
+from conftest import CONFIG_TEMPLATE, EditConfig, add_persona, good_judge
 
-COMPARE = load_config(BENCH / "bench.yaml").compare
+COMPARE = load_config(CONFIG_TEMPLATE).compare
 
 
 # --- labels and verdict ---------------------------------------------------------------
