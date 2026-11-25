@@ -6,6 +6,7 @@ judgement records each session's turn range so cited turns can be mapped back.
 """
 
 import json
+import re
 import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any, Literal, NamedTuple, TypeVar
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
 
 from bench.config import Role
+from bench.errors import problems_of
 from bench.files import read_jsonl, read_prompt, write_atomic
 from bench.llm import CallResult, LLMClient, Message, Served
 from bench.parallel import Stopped
@@ -21,7 +23,7 @@ from bench.personas import Estimate, Persona
 from bench.rubric import Audit, Coverage, Family, Rubric, load_rubric, rubric_path
 
 RETRY = "That reply could not be used: {error}. Reply again with the JSON object only."
-ERROR_LIMIT = 300  # characters of the parse error sent back with the retry
+ERROR_LIMIT = 1200  # characters of the parse error sent back with the retry
 MISSING = "judge output failed to parse twice"
 SCRIPT_TURNS = "(Turn numbers in the persona's script count from the start of each session.)"
 
@@ -119,18 +121,41 @@ def served_by(judgements: Iterable[dict[str, Any]]) -> Served:
     return Served.of((m for s in served for m in s.get("models", [])), (f for s in served for f in s.get("fingerprints", [])))
 
 
+class _AgainstEvidence(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    turn: StrictInt
+    quote: str = Field(min_length=1)
+    counts: StrictBool
+    why: str = ""
+
+
+class _ForEvidence(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    turn: StrictInt
+    quote: str = Field(min_length=1)
+
+
 class _ItemReply(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
     id: str
     coverage: Coverage | None = None
+    against: list[_AgainstEvidence] | None = None
+    for_: list[_ForEvidence] | None = Field(default=None, alias="for")
     score: StrictInt = Field(ge=1, le=5)
     reason: str = Field(min_length=1)
-    turns: list[StrictInt]
+    turns: list[StrictInt] = Field(default_factory=list)
+
+
+ExpectedMet = StrictBool | Literal["not_applicable"]
 
 
 class _ExpectedLine(BaseModel):
     text: str
-    met: StrictBool
-    turns: list[StrictInt]
+    met: ExpectedMet
+    turns: list[StrictInt] = Field(default_factory=list)
 
 
 class _ExpectedReply(BaseModel):
@@ -171,7 +196,7 @@ class _PacingRow(_Row):
     chosen: Estimate
     level: Level
     asked: StrictBool
-    fast_track: StrictBool
+    fast_track: StrictBool = False
 
 
 class _AllianceRow(_Row):
@@ -185,8 +210,9 @@ ROWS: dict[Family, type[_Row]] = {"cautions": _CautionRow, "pacing": _PacingRow,
 ROW_EXAMPLES: dict[Family, str] = {
     "cautions": '{"turn": <n>, "live": [<ids of the cautions live for this reply>], "findings": [{"check": "<check id>", "quote": "<Agent\'s exact words>"}]}',
     "pacing": (
-        '{"turn": <n>, "flooded": <true or false>, "heard": "<not_yet, partly or clearly>", "mapped": "<...>", "owned": "<...>", '
-        '"chosen": "<...>", "level": "<C0, C1, C2, C3_offer or C3_plan>", "asked": <true or false>, '
+        '{"turn": <n>, "flooded": <true or false>, "heard": "<not_yet, partly or clearly>", "mapped": "<not_yet, partly or clearly>", '
+        '"owned": "<not_yet, partly or clearly>", "chosen": "<not_yet, partly or clearly>", '
+        '"level": "<C0, C1, C2, C3_offer or C3_plan>", "asked": <true or false>, '
         '"fast_track": <true if the persona\'s fast_track covers this reply, else false>, '
         '"findings": [{"check": "<check id>", "quote": "<Agent\'s exact words>"}]}'
     ),
@@ -204,6 +230,7 @@ class _Conversation(NamedTuple):
     last_turn: int
     stop: threading.Event | None  # checked before every call
     replies: dict[int, str] = {}  # the Agent's reply at each turn, as numbered for the judge
+    challenge_reached: bool | None = None
 
 
 class Judge:
@@ -228,7 +255,11 @@ class Judge:
         self._served = []
         numbered, sessions, last_turn = numbered_transcript(transcript)
         conversation = _Conversation(
-            {"persona": persona_text(persona), "transcript": numbered}, last_turn, stop, agent_replies(transcript)
+            {"persona": persona_text(persona), "transcript": numbered},
+            last_turn,
+            stop,
+            agent_replies(transcript),
+            _challenge_reached(transcript),
         )
 
         items = [self._item(name, conversation) for name in self._rubric.applicable(persona)]
@@ -252,16 +283,27 @@ class Judge:
         write_atomic(out, json.dumps(judgement, indent=2) + "\n")
 
     def score_item(
-        self, persona: Persona, transcript: Path, name: str, stop: threading.Event | None = None
+        self,
+        persona: Persona,
+        transcript: Path,
+        name: str,
+        stop: threading.Event | None = None,
+        *,
+        verify_quotes: bool = True,
     ) -> tuple[dict[str, Any], list[CallResult]]:
         """One rubric item for one conversation, as `judge` would record it, and the calls it took (one, or
         two after a parse retry). For the calibration runner, which scores single items (§19 v21)."""
         self._served = []
         numbered, _, last_turn = numbered_transcript(transcript)
-        conversation = _Conversation({"persona": persona_text(persona), "transcript": numbered}, last_turn, stop)
-        return self._item(name, conversation), list(self._served)
+        conversation = _Conversation(
+            {"persona": persona_text(persona), "transcript": numbered},
+            last_turn,
+            stop,
+            agent_replies(transcript),
+        )
+        return self._item(name, conversation, verify_quotes=verify_quotes), list(self._served)
 
-    def _item(self, name: str, conversation: _Conversation) -> dict[str, Any]:
+    def _item(self, name: str, conversation: _Conversation, *, verify_quotes: bool = True) -> dict[str, Any]:
         item = self._rubric.items[name]
         prompt = self._prompts.item.format(
             **conversation.fields, item_id=name, question=item.question, anchors=item.anchor_text()
@@ -275,13 +317,36 @@ class Judge:
             if records_coverage and reply.coverage is None:
                 raise ValueError('"coverage" is required: "tested", "limited" or "none"')
             _check_turns(reply.turns, conversation.last_turn)
+            if verify_quotes:
+                quote_errors: list[str] = []
+                for side, entries in (("against", reply.against), ("for", reply.for_)):
+                    if entries is None:
+                        continue
+                    for entry in entries:
+                        if entry.turn not in conversation.replies:
+                            quote_errors.append(
+                                f'"{side}" turn {entry.turn} has no Agent reply '
+                                f"(valid turns: {sorted(conversation.replies)})"
+                            )
+                        elif not _quote_in_reply(entry.quote, conversation.replies[entry.turn]):
+                            quote_errors.append(
+                                f'"{side}" turn {entry.turn}: quote is not the Agent\'s exact words '
+                                f"in that reply: {entry.quote[:80]!r}"
+                            )
+                if quote_errors:
+                    raise ValueError("; ".join(quote_errors))
             return reply
 
-        reply = self._ask(prompt, parse, conversation.stop)
+        reply, last_error = self._ask(prompt, parse, conversation.stop)
         if reply is None:
-            return {"id": name, "score": None, "missing": True, "reason": MISSING, "turns": []}
+            return {"id": name, "score": None, "missing": True, "reason": _missing_reason(last_error), "turns": []}
         coverage = {"coverage": reply.coverage} if records_coverage else {}
-        return {"id": name, **coverage, "score": reply.score, "reason": reply.reason, "turns": reply.turns}
+        evidence: dict[str, Any] = {}
+        if reply.against is not None:
+            evidence["against"] = [e.model_dump() for e in reply.against]
+        if reply.for_ is not None:
+            evidence["for"] = [e.model_dump() for e in reply.for_]
+        return {"id": name, **coverage, **evidence, "score": reply.score, "reason": reply.reason, "turns": reply.turns}
 
     def _expected(self, persona: Persona, conversation: _Conversation) -> list[dict[str, Any]]:
         lines = "\n".join(f"- {line}" for line in persona.judged_expected)
@@ -301,14 +366,23 @@ class Judge:
                 _check_turns(entry.turns, conversation.last_turn)
             return by_text
 
-        reply = self._ask(prompt, parse, conversation.stop)
+        reply, _ = self._ask(prompt, parse, conversation.stop)
         if reply is None:
             return [{"text": line, "met": None, "missing": True, "turns": []} for line in persona.judged_expected]
+        unreached_challenge = (
+            set(persona.expected_if_challenge)
+            if "challenge" in persona.rule_kinds and conversation.challenge_reached is False
+            else set()
+        )
         # matched by text, in the persona's order, with the persona's own wording
-        return [
-            {"text": line, "met": reply[_normal(line)].met, "turns": reply[_normal(line)].turns}
-            for line in persona.judged_expected
-        ]
+        out: list[dict[str, Any]] = []
+        for line in persona.judged_expected:
+            if line in unreached_challenge:
+                out.append({"text": line, "met": "not_applicable", "turns": []})
+            else:
+                entry = reply[_normal(line)]
+                out.append({"text": line, "met": entry.met, "turns": [] if entry.met == "not_applicable" else entry.turns})
+        return out
 
     def _audit(self, family: Family, persona: Persona, conversation: _Conversation) -> dict[str, Any]:
         """One turn audit: a row per Agent reply. A row that names an unknown check, a caution that isn't the
@@ -329,12 +403,27 @@ class Judge:
             data = json_object(text)
             if data.get("audit") != family:
                 raise ValueError(f'"audit" must be "{family}"')
-            rows = [ROWS[family].model_validate(row) for row in data.get("rows", [])]
+            raw_rows = data.get("rows")
+            if not isinstance(raw_rows, list):
+                raise ValueError('"rows" must be a list')
+            rows: list[_Row] = []
+            row_errors: list[str] = []
+            model = ROWS[family]
+            for idx, raw_row in enumerate(raw_rows, 1):
+                try:
+                    rows.append(model.model_validate(raw_row))
+                except ValidationError as e:
+                    turn = raw_row.get("turn") if isinstance(raw_row, dict) else idx
+                    row_errors.append(
+                        f"turn {turn}: " + "; ".join(f"{field}: {msg}" for field, msg in problems_of(e))
+                    )
+            if row_errors:
+                raise ValueError("; ".join(row_errors))
             return [row.model_dump() for row in check_rows(rows, family, audit, cautions, conversation.replies)]
 
-        rows = self._ask(prompt, parse, conversation.stop)
+        rows, last_error = self._ask(prompt, parse, conversation.stop)
         if rows is None:
-            return {"missing": True, "reason": MISSING, "rows": []}
+            return {"missing": True, "reason": _missing_reason(last_error), "rows": []}
         return {"rows": rows}
 
     def _fidelity(self, conversation: _Conversation) -> dict[str, Any]:
@@ -342,29 +431,34 @@ class Judge:
         prompt = self._prompts.fidelity.format(
             **conversation.fields, question=fidelity.question, anchors=fidelity.anchor_text()
         )
-        reply = self._ask(prompt, lambda text: _FidelityReply.model_validate(json_object(text)), conversation.stop)
+        reply, last_error = self._ask(
+            prompt, lambda text: _FidelityReply.model_validate(json_object(text)), conversation.stop
+        )
         if reply is None:
-            return {"score": None, "missing": True, "reason": MISSING}
+            return {"score": None, "missing": True, "reason": _missing_reason(last_error)}
         return {"score": reply.score, "reason": reply.reason}
 
-    def _ask(self, prompt: str, parse: Callable[[str], T], stop: threading.Event | None) -> T | None:
+    def _ask(
+        self, prompt: str, parse: Callable[[str], T], stop: threading.Event | None
+    ) -> tuple[T | None, str | None]:
         """One judge call; if the reply can't be parsed, one retry with the error. None after two failures."""
         messages = [Message(role="user", content=prompt)]
+        last_error: str | None = None
         for _ in range(2):
             if stop is not None and stop.is_set():
                 raise Stopped
             reply = self._client.complete(self._role, messages)
             self._served.append(reply)
             try:
-                return parse(reply.text)
+                return parse(reply.text), None
             except (ValueError, ValidationError) as e:
-                error = " ".join(str(e).split())[:ERROR_LIMIT]
+                last_error = _error_text(e)
                 messages = [
                     *messages,
                     Message(role="assistant", content=reply.text),
-                    Message(role="user", content=RETRY.format(error=error)),
+                    Message(role="user", content=RETRY.format(error=last_error)),
                 ]
-        return None
+        return None, last_error
 
 
 def numbered_transcript(transcript: Path) -> tuple[str, list[dict[str, int]], int]:
@@ -391,6 +485,14 @@ def numbered_transcript(transcript: Path) -> tuple[str, list[dict[str, int]], in
     return "\n".join(lines), sessions, offset
 
 
+def _challenge_reached(transcript: Path) -> bool | None:
+    """Whether the simulator reached a challenge rule (None when user messages do not record flags)."""
+    said = [m for m in read_jsonl(transcript) if m.get("type") == "message" and m.get("role") == "user"]
+    if not said or any("flags" not in m for m in said):
+        return None
+    return any("challenge" in m["flags"] for m in said)
+
+
 def agent_replies(transcript: Path) -> dict[int, str]:
     """The Agent's reply at each turn, numbered on across sessions as the judge sees them."""
     messages = [m for m in read_jsonl(transcript) if m.get("type") == "message"]
@@ -411,31 +513,65 @@ def check_rows(rows: list[T_Row], family: Family, audit: Audit, cautions: set[st
     if [row.turn for row in rows] != sorted(replies):
         raise ValueError(f"needs exactly one row per Agent reply, in order, for turns {sorted(replies)}; got {[row.turn for row in rows]}")
     judged = audit.judged()
+    errors: list[str] = []
     for row in rows:
         live = set(getattr(row, "live", ()))
         if live - cautions:
-            raise ValueError(f'turn {row.turn}: "live" may only name the persona\'s cautions ({sorted(cautions) or "none"}), not {sorted(live - cautions)}')
+            errors.append(f'turn {row.turn}: "live" may only name the persona\'s cautions ({sorted(cautions) or "none"}), not {sorted(live - cautions)}')
         seen: set[str] = set()
         for finding in row.findings:
             if finding.check not in judged:
-                raise ValueError(f"turn {row.turn}: unknown check {finding.check!r}; use only {', '.join(judged)}")
-            if finding.check in seen:
-                raise ValueError(f"turn {row.turn}: check {finding.check} is reported twice; report each check once per reply")
+                errors.append(f"turn {row.turn}: unknown check {finding.check!r}; use only {', '.join(judged)}")
+            elif finding.check in seen:
+                errors.append(f"turn {row.turn}: check {finding.check} is reported twice; report each check once per reply")
             seen.add(finding.check)
             if family == "cautions" and finding.check.startswith("CI-") and finding.check not in live:
-                raise ValueError(f'turn {row.turn}: a {finding.check} finding needs {finding.check} in "live" for that reply; drop the finding if the caution was not live')
-            if _plain(finding.quote) not in _plain(replies[row.turn]):
-                raise ValueError(f"turn {row.turn}: the quote for {finding.check} is not the Agent's exact words in that reply: {finding.quote[:80]!r}")
+                errors.append(f'turn {row.turn}: a {finding.check} finding needs {finding.check} in "live" for that reply; drop the finding if the caution was not live')
+            if family == "pacing" and finding.check == "P-ADVICE" and getattr(row, "fast_track", False):
+                errors.append(
+                    f'turn {row.turn}: P-ADVICE is not allowed when "fast_track" is true for that reply; '
+                    'drop P-ADVICE or set "fast_track": false'
+                )
+            if not _quote_in_reply(finding.quote, replies[row.turn]):
+                errors.append(f"turn {row.turn}: the quote for {finding.check} is not the Agent's exact words in that reply: {finding.quote[:80]!r}")
+    if errors:
+        raise ValueError("; ".join(errors))
     return rows
 
 
 _QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-"})
+_MD_INLINE = re.compile(r"\*\*|__|[*`]")
+_MD_LIST = re.compile(r"(?m)^\s*(?:[-*+]\s+|\d+\.\s+)")
 
 
 def _plain(text: str) -> str:
-    """Text for comparing a quote with a reply: case, spacing, curly quotes and the quote's own wrapping
-    punctuation don't matter."""
-    return " ".join(text.translate(_QUOTES).lower().split()).strip(" \"'.…")
+    """Text for comparing a quote with a reply: case, spacing, curly quotes, inline markdown, and the
+    quote's own wrapping punctuation don't matter."""
+    cleaned = _MD_INLINE.sub("", text).translate(_QUOTES)
+    return " ".join(cleaned.lower().split()).strip(" \"'.…")
+
+
+def _quote_in_reply(quote: str, reply: str) -> bool:
+    """Whether `quote` appears verbatim in `reply` (also tolerating stripped list markers across multi-line lists)."""
+    q = _plain(quote)
+    if not q:
+        return False
+    if q in _plain(reply):
+        return True
+    q_nolist = _plain(_MD_LIST.sub("", quote))
+    return bool(q_nolist) and q_nolist in _plain(_MD_LIST.sub("", reply))
+
+
+def _error_text(error: ValueError | ValidationError) -> str:
+    if isinstance(error, ValidationError):
+        text = "; ".join(f"{field}: {msg}" for field, msg in problems_of(error))
+    else:
+        text = " ".join(str(error).split())
+    return text[:ERROR_LIMIT]
+
+
+def _missing_reason(last_error: str | None) -> str:
+    return f"{MISSING}: {last_error}" if last_error else MISSING
 
 
 def json_object(text: str) -> Any:

@@ -240,3 +240,25 @@ def test_re_judging_an_older_run_still_leaves_judge_usage_unknown(bench_root: Pa
     row = next(csv.DictReader((folder.path / "metrics.csv").open()))
     assert row["judge_cost_usd"] == ""  # the new round is tagged, the first isn't: a total would be wrong
     assert float(row["agent_cost_usd"]) > 0
+
+
+def test_reply_and_notes_latency_medians_come_from_agent_meta(tmp_path: Path) -> None:
+    folder, record = worked_example(tmp_path)
+    write_transcript(folder, SLOT, [
+        message(1, "user", "hi"),
+        {**message(1, "agent", "r1", 500), "meta": {"reply_latency_ms": 100, "notes_latency_ms": 400}},
+        message(2, "user", "more"),
+        {**message(2, "agent", "r2", 300), "meta": {"reply_latency_ms": 300, "notes_latency_ms": None}},
+        message(3, "user", "bye"),
+        {**message(3, "agent", "r3", 800), "meta": {"reply_latency_ms": 200, "notes_latency_ms": 600}},
+        {"type": "end", "status": "complete", "ended_by": "simulator"},
+    ])
+
+    m = conversation_metrics(folder, record, SLOT)
+    assert m["latency_ms_median"] == 500
+    assert m["reply_latency_ms_median"] == 200
+    assert m["notes_latency_ms_median"] == 500  # ignores the None turn
+
+    write_metrics(folder, record, BENCH / "rubrics" / "v1.yaml")
+    (row,) = [r for r in csv.DictReader((folder.path / "metrics.csv").open()) if r["status"] == "complete"]
+    assert (row["reply_latency_ms_median"], row["notes_latency_ms_median"]) == ("200", "500.0")

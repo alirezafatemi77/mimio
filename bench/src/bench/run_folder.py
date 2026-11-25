@@ -157,7 +157,13 @@ class RunFolder:
 
     def log_judging(self, record: RunRecord, rejudge_all: bool) -> None:
         """Save the record's (possibly changed) config and round, and note that a judge command ran."""
-        entry = {"rubric": record.config.rubric, "judge_prompts": record.config.prompts.judge, "all": rejudge_all, "round": record.round}
+        entry = {
+            "rubric": record.config.rubric,
+            "judge_prompts": record.config.prompts.judge,
+            "judge_model": record.config.models.judge_model,
+            "all": rejudge_all,
+            "round": record.round,
+        }
         self._log_command(record, "judging", entry)
 
     def log_validation(self, record: RunRecord) -> None:

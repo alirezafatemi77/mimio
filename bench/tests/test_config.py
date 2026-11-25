@@ -20,7 +20,31 @@ def test_the_config_template_loads_with_open_items_left_open() -> None:
     assert config.max_tokens.user_sim == 300
     assert config.run.runs_per_persona == 3
     assert config.run.max_cost_usd is None
+    assert config.reasoning_effort_for("user_sim") is None
     assert config.prices_usd_per_mtok["<judge-model-id>"].in_ == 0.0
+
+
+def test_reasoning_effort_defaults_when_omitted_and_validates_values(tmp_path: Path) -> None:
+    data = yaml.safe_load(BENCH_YAML.read_text())
+    data.pop("reasoning_effort", None)
+    path = tmp_path / "bench_old.yaml"
+    path.write_text(yaml.safe_dump(data))
+    old_cfg = load_config(path)
+    assert old_cfg.reasoning_effort_for("agent") is None
+    assert old_cfg.reasoning_effort_for("user_sim") is None
+    assert old_cfg.reasoning_effort_for("validation_judge") is None
+
+    data["reasoning_effort"] = {"agent": None, "user_sim": "low", "judge": "minimal"}
+    path.write_text(yaml.safe_dump(data))
+    new_cfg = load_config(path)
+    assert new_cfg.reasoning_effort_for("user_sim") == "low"
+    assert new_cfg.reasoning_effort_for("validation_judge") == "minimal"
+
+    data["reasoning_effort"] = {"agent": "invalid_level", "user_sim": None, "judge": None}
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(ConfigError) as err:
+        load_config(path)
+    assert "reasoning_effort.agent" in str(err.value)
 
 
 def test_unknown_key_is_rejected_naming_file_and_field(tmp_path: Path) -> None:

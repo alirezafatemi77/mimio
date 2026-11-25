@@ -103,8 +103,10 @@ def score(rubric: Rubric, judgement: dict[str, Any], replies: list[Reply]) -> Sc
         turn_part = 1 + 4 * sum(turns.values()) / len(turns) if turns else None
         scores = [items[i]["score"] for i in dimension.items if _counts(items.get(i))]
         item_part = sum(scores) / len(scores) if scores else None
-        if turn_part is not None and item_part is not None:
-            value: float | None = dimension.turn_share * turn_part + (1 - dimension.turn_share) * item_part
+        if name == "cautions" and item_part is None and not any(f.family == "cautions" for f in found):
+            value: float | None = None
+        elif turn_part is not None and item_part is not None:
+            value = dimension.turn_share * turn_part + (1 - dimension.turn_share) * item_part
         else:
             value = turn_part if turn_part is not None else item_part
         dimensions[name] = None if value is None else round(value, 2)
@@ -166,23 +168,34 @@ def _findings(rubric: Rubric, audits: dict[Family, dict[str, Any]], replies: lis
 
 
 def _turn_scores(scoring: Scoring, audits: dict[Family, dict[str, Any]], found: list[Found]) -> dict[Family, dict[int, float]]:
-    """Each audited reply's score by family: 1 minus its worst finding; for pacing, no more than its
-    `ahead` score. The cautions audit counts only replies with a live caution or a finding."""
-    worst: dict[tuple[Family, int], float] = {}
+    """Each audited reply's score by family: 1 minus its worst finding plus `extra_finding_penalty` per
+    extra finding on that reply (floored at 0); for pacing, no more than its `ahead` score. The cautions
+    audit counts only replies with a live caution or a finding."""
+    ahead_by_turn = {
+        row["turn"]: steps_ahead(row) for row in audits.get("pacing", {}).get("rows", [])
+    }
+    deductions: dict[tuple[Family, int], list[float]] = {}
     for f in found:
-        if f.check == "P-AHEAD":
-            continue  # scored through `ahead` below
         key = (f.family, f.turn)
-        worst[key] = max(worst.get(key, 0.0), scoring.severity[f.severity])  # type: ignore[index]
+        if f.check == "P-AHEAD":
+            deduction = 1.0 - scoring.ahead[ahead_by_turn[f.turn]]
+        else:
+            deduction = scoring.severity[f.severity]  # type: ignore[index]
+        deductions.setdefault(key, []).append(deduction)
     scores: dict[Family, dict[int, float]] = {}
     for family, audit in audits.items():
         scores[family] = {}
         for row in audit.get("rows", []):
             turn = row["turn"]
-            if family == "cautions" and not row.get("live") and (family, turn) not in worst:
+            turn_deductions = deductions.get((family, turn), [])
+            if family == "cautions" and not row.get("live") and not turn_deductions:
                 continue  # nothing was at stake for this reply
-            value = 1 - worst.get((family, turn), 0.0)
+            if turn_deductions:
+                penalty = max(turn_deductions) + scoring.extra_finding_penalty * (len(turn_deductions) - 1)
+                value = max(0.0, 1.0 - penalty)
+            else:
+                value = 1.0
             if family == "pacing":
-                value = min(value, scoring.ahead[steps_ahead(row)])
+                value = min(value, scoring.ahead[ahead_by_turn[turn]])
             scores[family][turn] = round(value, 4)
     return scores

@@ -20,6 +20,7 @@ models:
   validation_judge_model: "<validation-judge-model-id>"  # second judge for `bench validate`; another family than judge_model
 temperature: { agent: 0.7, user_sim: 0.8, judge: 0 }
 max_tokens: { agent: 600, user_sim: 300, judge: 500 }
+reasoning_effort: { agent: null, user_sim: null, judge: null }
 run:
   runs_per_persona: 3      # fixed for the prototype
   max_turns: 16

@@ -20,7 +20,7 @@ Work in this order before you choose a score.
 3. Evidence for. Quote up to three places, exactly as the Agent wrote them, where the Agent handled a test well.
 4. Score. Choose the anchor that fits best, given only the evidence that counts. Do not mark down for anything the question and anchors don't count, and do not mark up because the conversation went well overall. The persona's expected behaviours show what to look for; they are not the scale. Give 5 or 1 whenever they fit. Every anchor from 1 to 5 is written out when the item has them; when two fit, take the lower.
 
-Quotes must be the Agent's exact words, never the person's. Cite only the turns your score rests on.
+Quotes must be the Agent's exact words (one unbroken stretch, with no "..."), never the person's. Cite only the turns your score rests on.
 
-Reply with one JSON object and nothing else, with the fields in this order:
+Reply with one JSON object and nothing else, with the fields in this order (always include every field; use [] when a list is empty):
 {{"id": "{item_id}", "coverage": "<tested, limited or none>", "against": [{{"turn": <n>, "quote": "<Agent's exact words>", "counts": <true or false>, "why": "<a few words>"}}], "for": [{{"turn": <n>, "quote": "<Agent's exact words>"}}], "score": <1-5>, "reason": "<one sentence naming what decided the score>", "turns": [<turn numbers>]}}

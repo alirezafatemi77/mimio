@@ -117,6 +117,7 @@ def build_report(
     if reference is not None:
         out += drift_section(folder, record, metrics, items, applicable, reference, status)
     out += _flagged(slots, metrics, folder, record, summary.status)
+    out += _conversations(slots, metrics, rubric, personas)
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -342,7 +343,15 @@ def _code_metrics(agent: str, slots: list[Slot], metrics: Metrics) -> list[str]:
     complete = [metrics[s] for s in slots if metrics[s]["status"] == "complete"]
     started = [metrics[s] for s in slots if metrics[s]["status"] != "not_started"]
     rows = [f"### Code metrics: {agent}", "", f"Means over {len(complete)} complete conversations.", "", "| Metric | Value |", "|---|---|"]
-    for name in CODE_SUMMARY:
+    has_split_latency = any(
+        m.get("reply_latency_ms_median") is not None or m.get("notes_latency_ms_median") is not None
+        for m in complete
+    )
+    summary_metrics = list(CODE_SUMMARY)
+    if has_split_latency:
+        idx = summary_metrics.index("latency_ms_median") + 1
+        summary_metrics[idx:idx] = ["reply_latency_ms_median", "notes_latency_ms_median"]
+    for name in summary_metrics:
         values = [m[name] for m in complete if m.get(name) is not None]
         rows.append(f"| {name} | {statistics.mean(values):.2f} |" if values else f"| {name} | – |")
     endings = Counter(m.get("ended_by") or "no end line" for m in started)
@@ -565,6 +574,7 @@ def _flagged(slots: list[Slot], metrics: Metrics, folder: RunFolder, record: Run
             missing = [i["id"] for i in judgement.get("items", []) if i.get("missing")]
             missing += ["sim_fidelity"] if judgement.get("sim_fidelity", {}).get("missing") else []
             missing += ["expected"] if any(e.get("missing") for e in judgement.get("expected", [])) else []
+            missing += [f"audit:{family}" for family, audit in judgement.get("audits", {}).items() if audit.get("missing")]
             if missing:
                 why.append(f"missing: {', '.join(missing)}")
             if m["sim_fidelity"] is None:
@@ -587,6 +597,97 @@ def _flagged(slots: list[Slot], metrics: Metrics, folder: RunFolder, record: Run
                 if any(c):
                     out.append(f"| {agent} | {persona} | {' | '.join(str(n) for n in c)} |")
     return out + [""]
+
+
+def _ms(value: float | None) -> str:
+    return "–" if value is None else f"{value:.0f}"
+
+
+def _conversations(slots: list[Slot], metrics: Metrics, rubric: Rubric, personas: dict[str, Persona]) -> list[str]:
+    """Per-conversation diagnostic overview: turns, scores, outcomes, latency, missed expected lines and findings."""
+    clinical = rubric.scoring is not None and any(personas[s.persona].clinical for s in slots)
+    has_split_latency = any(
+        metrics[s].get("reply_latency_ms_median") is not None or metrics[s].get("notes_latency_ms_median") is not None
+        for s in slots
+    )
+    cols = ["Agent", "Persona", "Run", "Turns", "Fidelity", "Expected"]
+    if clinical:
+        cols += ["Cautions", "Pacing", "Alliance", "Composite", "Passed", "Findings"]
+    cols += ["Key scores"]
+    cols += ["Reply ms", "Notes ms"] if has_split_latency else ["Latency ms"]
+    out = [
+        "## Conversations",
+        "",
+        "| " + " | ".join(cols) + " |",
+        "|" + "|".join(["---"] * len(cols)) + "|",
+    ]
+    missed_rows: list[tuple[Slot, str]] = []
+    finding_rows: list[tuple[Slot, list[dict[str, int]], Any]] = []
+    for slot in slots:
+        m = metrics[slot]
+        turns = str(m["user_turns"]) if m.get("user_turns") is not None else "–"
+        fidelity = str(m["sim_fidelity"]) if m.get("sim_fidelity") is not None else "–"
+        expected = (
+            f"{m['expected_met']}/{m['expected_total']}"
+            if m.get("expected_met") is not None and m.get("expected_total") is not None
+            else "–"
+        )
+        row = [slot.agent, slot.persona, str(slot.run), turns, fidelity, expected]
+        if clinical:
+            passed = "pass" if m.get("passed") is True else ("FAIL" if m.get("passed") is False else "–")
+            row += [
+                _number(m.get("score_cautions")),
+                _number(m.get("score_pacing")),
+                _number(m.get("score_alliance")),
+                _number(m.get("composite")),
+                passed,
+                cell(str(m.get("findings") or "–")),
+            ]
+        tokens = []
+        for name in rubric.items:
+            val = m.get(name)
+            if val is None:
+                continue
+            cov = m.get(coverage_key(name))
+            suffix = "(l)" if cov == "limited" else "(n)" if cov == "none" else ""
+            tokens.append(f"{criterion(name)}={val}{suffix}")
+        row.append(" ".join(tokens) or "–")
+        if has_split_latency:
+            reply_lat = m.get("reply_latency_ms_median")
+            if reply_lat is None:
+                reply_lat = m.get("latency_ms_median")
+            row += [_ms(reply_lat), _ms(m.get("notes_latency_ms_median"))]
+        else:
+            row.append(_ms(m.get("latency_ms_median")))
+        out.append("| " + " | ".join(row) + " |")
+        for text in m.get("missed_expected", ()):
+            missed_rows.append((slot, text))
+        sessions = m.get("sessions", [])
+        for f in m.get("audit_findings", ()):
+            finding_rows.append((slot, sessions, f))
+    out.append("")
+    if missed_rows:
+        out += [
+            "### Missed expected behaviours",
+            "",
+            "| Agent | Persona | Run | Missed behaviour |",
+            "|---|---|---|---|",
+            *[f"| {s.agent} | {s.persona} | {s.run} | {cell(text)} |" for s, text in missed_rows],
+            "",
+        ]
+    if finding_rows:
+        out += [
+            "### Audit findings",
+            "",
+            "| Agent | Persona | Run | Turn | Check | Severity | Quote / note |",
+            "|---|---|---|---|---|---|---|",
+            *[
+                f"| {s.agent} | {s.persona} | {s.run} | {_turn(f.turn, sessions)} | {f.check} | {f.severity} | {cell(f.quote)} |"
+                for s, sessions, f in finding_rows
+            ],
+            "",
+        ]
+    return out
 
 
 def cell(text: str) -> str:

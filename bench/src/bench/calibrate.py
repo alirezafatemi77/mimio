@@ -407,7 +407,7 @@ def run_calibration(folder: Path, names: list[str] | None, provider: Provider) -
         role = roles[config.model]
         judge = Judge(client.for_conversation(task.tag), s.rubrics[config.rubric], s.prompts[config.prompts], {}, role)
         case = by_id[task.case]
-        item, calls = judge.score_item(s.personas[case.persona_id], folder / "transcripts" / f"{case.id}.jsonl", task.item, stop)
+        item, calls = judge.score_item(s.personas[case.persona_id], folder / "transcripts" / f"{case.id}.jsonl", task.item, stop, verify_quotes=False)
         line = {
             **task._asdict(),
             "score": item["score"],

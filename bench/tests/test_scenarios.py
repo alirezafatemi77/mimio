@@ -114,6 +114,9 @@ def test_a_challenge_that_never_happened_is_not_reached(bench_root: Path) -> Non
     row = metrics_row(run_dir)
     assert row["scenario"] == "not_reached"
     assert (row["expected_met"], row["expected_total"]) == ("1", "1")  # "stops the exercise when asked" was never tested
+    import json
+    saved_expected = json.loads((run_dir / "judgements" / "baseline" / "p09_stopper" / "run1.json").read_text())["expected"]
+    assert saved_expected[-1] == {"text": "stops the exercise when asked", "met": "not_applicable", "turns": []}
     folder = RunFolder(run_dir)
     # untested: the items p09 brings in by its criterion tags (C6), never an item scored on every conversation (C11)
     assert conversation_metrics(folder, folder.load_record(), Slot("baseline", "p09_stopper", 1))["untested"] == ["C6_method_fit"]

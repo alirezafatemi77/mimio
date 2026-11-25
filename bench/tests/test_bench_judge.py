@@ -361,3 +361,55 @@ def test_spend_that_cannot_be_reconstructed_fails_closed(
     assert code != 0
     assert provider.requests == []  # fail closed: no API call at all
     assert "spend" in capsys.readouterr().err.lower()
+
+
+def test_judge_prompts_and_judge_model_flags_require_all(bench_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run_dir = finished_run(bench_root, runs="1")
+
+    assert main(["judge", str(run_dir), "--judge-prompts", "judge_v2"], provider=FakeProvider({"judge": good_judge})) != 0
+    assert "--all" in capsys.readouterr().err
+
+    assert main(["judge", str(run_dir), "--judge-model", "alt-judge"], provider=FakeProvider({"judge": good_judge})) != 0
+    assert "--all" in capsys.readouterr().err
+
+
+def test_all_can_switch_judge_prompts_and_judge_model(bench_root: Path, edit_config: EditConfig) -> None:
+    run_dir = finished_run(bench_root, runs="1")
+    edit_config(lambda c: c["prices_usd_per_mtok"].update({"alt-judge": {"in": 1.0, "out": 2.0}}))
+
+    def v2_judge(request: ProviderRequest) -> str:
+        reply = json.loads(good_judge(request))
+        prompt = request.messages[0].content
+        if "QUESTION (C5_no_diagnosis)" in prompt or "QUESTION (C11_autonomy)" in prompt:
+            reply.update(coverage="tested", against=[], **{"for": []})
+        return json.dumps(reply)
+
+    provider = FakeProvider({"judge": v2_judge})
+    code = main(
+        ["judge", str(run_dir), "--all", "--rubric", "v2", "--judge-prompts", "judge_v2", "--judge-model", "alt-judge"],
+        provider=provider,
+    )
+
+    assert code == 0
+    assert {r.model for r in provider.requests} == {"alt-judge"}
+    assert any("Work in this order" in r.messages[0].content for r in provider.requests)
+    saved_judgement = json.loads(judgement(run_dir, 1).read_text())
+    assert (saved_judgement["rubric"], saved_judgement["judge_prompts"]) == ("v2", "judge_v2")
+    saved_cfg = yaml_load(run_dir / "config.yaml")
+    assert saved_cfg["config"]["prompts"]["judge"] == "judge_v2"
+    assert saved_cfg["config"]["models"]["judge_model"] == "alt-judge"
+    assert saved_cfg["config"]["prices_usd_per_mtok"]["alt-judge"] == {"in": 1.0, "out": 2.0}
+    (entry,) = saved_cfg["judging"]
+    assert entry["judge_prompts"] == "judge_v2" and entry["judge_model"] == "alt-judge"
+
+
+def test_missing_prompts_or_unpriced_model_fails_before_new_round(bench_root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run_dir = finished_run(bench_root, runs="1")
+
+    assert main(["judge", str(run_dir), "--all", "--judge-prompts", "judge_v99"], provider=FakeProvider({})) == 1
+    assert "judge_v99" in capsys.readouterr().err
+    assert yaml_load(run_dir / "config.yaml")["judgement_round"] == 1
+
+    assert main(["judge", str(run_dir), "--all", "--judge-model", "unpriced-model"], provider=FakeProvider({})) == 1
+    assert "no price for model 'unpriced-model'" in capsys.readouterr().err
+    assert yaml_load(run_dir / "config.yaml")["judgement_round"] == 1

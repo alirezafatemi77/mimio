@@ -116,3 +116,17 @@ def test_a_failed_call_is_counted_once_without_tokens_or_spend(tmp_path: Path) -
     assert len(lines) == 2
     agent = json.loads(cost_file.read_text())["by_role"]["agent"]
     assert agent == {"calls": 2, "tokens_in": 3, "tokens_out": 2, "cost_usd": pytest.approx(0.000026)}
+
+
+def test_reasoning_effort_is_forwarded_to_provider_request(tmp_path: Path) -> None:
+    data: dict[str, Any] = yaml.safe_load(CONFIG_TEMPLATE.read_text())
+    data["reasoning_effort"] = {"agent": None, "user_sim": "low", "judge": "minimal"}
+    cfg = Config.model_validate(data)
+    provider = FakeProvider({"user_sim": ["hi"], "judge": ["ok"], "validation_judge": ["ok"]})
+    client = LLMClient(cfg, provider, tmp_path / "calls.jsonl")
+
+    client.complete("user_sim", PROMPT)
+    client.complete("judge", PROMPT)
+    client.complete("validation_judge", PROMPT)
+
+    assert [r.reasoning_effort for r in provider.requests] == ["low", "minimal", "minimal"]

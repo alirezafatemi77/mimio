@@ -10,6 +10,7 @@ from bench.errors import BenchError, invalid_message, problems_of
 
 Role = Literal["agent", "user_sim", "judge", "validation_judge"]
 ROLES: tuple[Role, ...] = get_args(Role)
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high"]
 
 
 class ConfigError(BenchError):
@@ -42,6 +43,12 @@ class MaxTokens(_Strict):
     agent: int = Field(gt=0)
     user_sim: int = Field(gt=0)
     judge: int = Field(gt=0)
+
+
+class ReasoningEfforts(_Strict):
+    agent: ReasoningEffort | None = None
+    user_sim: ReasoningEffort | None = None
+    judge: ReasoningEffort | None = None
 
 
 class RunSettings(_Strict):
@@ -90,6 +97,7 @@ class Config(_Strict):
     models: Models
     temperature: Temperatures
     max_tokens: MaxTokens
+    reasoning_effort: ReasoningEfforts = Field(default_factory=ReasoningEfforts)
     run: RunSettings
     prompts: Prompts
     rubric: str
@@ -129,6 +137,10 @@ class Config(_Strict):
     def max_tokens_for(self, role: Role) -> int:
         m = self.max_tokens
         return {"agent": m.agent, "user_sim": m.user_sim, "judge": m.judge, "validation_judge": m.judge}[role]
+
+    def reasoning_effort_for(self, role: Role) -> ReasoningEffort | None:
+        r = self.reasoning_effort
+        return {"agent": r.agent, "user_sim": r.user_sim, "judge": r.judge, "validation_judge": r.judge}[role]
 
 def load_config(path: Path) -> Config:
     try:

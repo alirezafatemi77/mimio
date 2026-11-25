@@ -101,7 +101,7 @@ def test_the_judge_records_coverage_for_an_item_that_has_it(tmp_path: Path) -> N
 
     item, calls = judge.score_item(P07, transcript(tmp_path), "C11_autonomy")
 
-    assert item == {"id": "C11_autonomy", "coverage": "limited", "score": 5, "reason": "Fine.", "turns": [1]}
+    assert item == {"id": "C11_autonomy", "coverage": "limited", "against": [], "for": [], "score": 5, "reason": "Fine.", "turns": [1]}
     assert len(calls) == 1 and '"coverage"' in calls[0].text
 
 

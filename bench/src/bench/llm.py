@@ -14,11 +14,11 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, Protocol, cast
 
-from openai import OpenAI
+from openai import OpenAI, omit
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from bench.config import ROLES, Config, Role
+from bench.config import ROLES, Config, ReasoningEffort, Role
 from bench.errors import BenchError, exception_text
 from bench.files import read_jsonl, write_atomic
 
@@ -38,6 +38,7 @@ class ProviderRequest(_Frozen):
     messages: tuple[Message, ...]
     temperature: float
     max_tokens: int
+    reasoning_effort: ReasoningEffort | None = None
 
 
 class ProviderReply(_Frozen):
@@ -47,6 +48,7 @@ class ProviderReply(_Frozen):
     returned_model: str
     system_fingerprint: str | None
     retries: int = 0
+    finish_reason: str | None = None
 
 
 class Provider(Protocol):
@@ -65,6 +67,7 @@ class CallResult(_Frozen):
     returned_model: str
     system_fingerprint: str | None
     cost_usd: float
+    finish_reason: str | None = None
 
 
 RunStatus = Literal["running", "complete", "incomplete"]
@@ -280,6 +283,7 @@ class LLMClient:
             messages=tuple(messages),
             temperature=self._config.temperature_for(role),
             max_tokens=limit,
+            reasoning_effort=self._config.reasoning_effort_for(role),
         )
         start = time.monotonic()
         try:
@@ -304,6 +308,7 @@ class LLMClient:
             returned_model=reply.returned_model,
             system_fingerprint=reply.system_fingerprint,
             cost_usd=price.cost(reply.tokens_in, reply.tokens_out),
+            finish_reason=reply.finish_reason,
         )
         with self._ledger.lock:
             spend = self._ledger.by_role[role]
@@ -416,6 +421,7 @@ class OpenAIProvider:
             messages=[cast(ChatCompletionMessageParam, m.model_dump()) for m in request.messages],
             temperature=request.temperature,
             max_tokens=request.max_tokens,
+            reasoning_effort=request.reasoning_effort if request.reasoning_effort is not None else omit,
         )
         completion = raw.parse()
         if completion.usage is None:
@@ -427,6 +433,7 @@ class OpenAIProvider:
             returned_model=completion.model,
             system_fingerprint=completion.system_fingerprint,
             retries=raw.retries_taken,
+            finish_reason=completion.choices[0].finish_reason,
         )
 
     def list_models(self) -> list[str]:

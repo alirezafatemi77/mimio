@@ -104,6 +104,7 @@ class Scoring(_Strict):
     """How audit rows and item scores become a conversation's scores and its pass or fail (§19 v23)."""
 
     severity: dict[Severity, float]  # what a finding of each severity takes off a turn's score (0 to 1)
+    extra_finding_penalty: float = Field(default=0.0, ge=0, le=1)  # added per extra finding on the same reply
     repeat_escalates: int = Field(ge=2)
     ahead: dict[int, float]  # a reply's pacing score by how many readiness steps it runs ahead (0, 1, 2)
     dimensions: dict[str, Dimension] = Field(min_length=1)

@@ -12,6 +12,7 @@ from bench.dry_run import dry_run_report
 from bench.errors import BenchError
 from bench.env import load_env
 from bench.files import write_atomic
+from bench.judge import load_judge_prompts
 from bench.llm import Provider, real_provider
 from bench.rejudge import judge_run
 from bench.report import write_outputs
@@ -41,6 +42,8 @@ def main(argv: list[str] | None = None, provider: Provider | None = None) -> int
     judge.add_argument("run_dir", type=Path)
     judge.add_argument("--all", action="store_true", dest="rejudge_all", help="re-judge every finished conversation")
     judge.add_argument("--rubric", help="judge under another rubric version (needs --all)")
+    judge.add_argument("--judge-prompts", help="judge under another judge prompt version (needs --all)")
+    judge.add_argument("--judge-model", help="judge with another judge model (needs --all)")
     judge.add_argument("--max-cost-usd", type=float, help="set the run's spending cap (e.g. raise it after a cap stop)")
     judge.add_argument("--force", action="store_true", help="judge even if cost.json says the run is still running")
     validate = commands.add_parser("validate", help="check the judge: re-judge and second-judge one baseline conversation per persona; write scoring sheets")
@@ -153,6 +156,35 @@ def _judge(args: argparse.Namespace, provider: Provider | None) -> RunSummary:
         if not args.rejudge_all:
             raise BenchError(f"judging under rubric {args.rubric} needs --all, so every conversation is judged under it")
         config = config.model_copy(update={"rubric": args.rubric})
+    if args.judge_prompts and args.judge_prompts != config.prompts.judge:
+        if not args.rejudge_all:
+            raise BenchError(
+                f"judging under prompts {args.judge_prompts} needs --all, so every conversation is judged under them"
+            )
+        config = config.model_copy(update={"prompts": config.prompts.model_copy(update={"judge": args.judge_prompts})})
+    if args.judge_model and args.judge_model != config.models.judge_model:
+        if not args.rejudge_all:
+            raise BenchError(
+                f"judging with model {args.judge_model} needs --all, so every conversation is judged with it"
+            )
+        prices = dict(config.prices_usd_per_mtok)
+        if args.judge_model not in prices:
+            bench_yaml = folder.bench_root / "bench.yaml"
+            if bench_yaml.is_file():
+                bench_prices = load_config(bench_yaml).prices_usd_per_mtok
+                if args.judge_model in bench_prices:
+                    prices[args.judge_model] = bench_prices[args.judge_model]
+        if args.judge_model not in prices:
+            raise BenchError(f"no price for model {args.judge_model!r} in prices_usd_per_mtok")
+        config = config.model_copy(
+            update={
+                "models": config.models.model_copy(update={"judge_model": args.judge_model}),
+                "prices_usd_per_mtok": prices,
+            }
+        )
+    load_judge_prompts(folder.bench_root, config.prompts.judge)
+    if args.rejudge_all:
+        load_rubric(rubric_path(folder.bench_root, config.rubric))
     # --all starts a new judging round: every earlier judgement is then stale until judged again
     record = record._replace(config=config, round=record.round + 1 if args.rejudge_all else record.round)
     provider = provider or _real_provider(config)

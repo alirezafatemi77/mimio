@@ -264,3 +264,42 @@ def test_usage_from_a_damaged_call_log_is_unknown_not_zero(bench_root: Path, edi
         assert f"| {name} | unknown |" in text
     (row,) = csv.DictReader((run_dir / "metrics.csv").read_text().splitlines())
     assert row["agent_cost_usd"] == "" and row["agent_tokens_out"] == ""
+
+
+def test_conversations_overview_table_lists_missed_expected_and_split_latency(bench_root: Path) -> None:
+    def miss_first(request: ProviderRequest) -> str:
+        prompt = request.messages[0].content
+        if "EXPECTED BEHAVIOURS:" in prompt:
+            block = prompt.split("EXPECTED BEHAVIOURS:\n", 1)[1].split("\n\n", 1)[0]
+            lines = [line[2:] for line in block.splitlines() if line.startswith("- ")]
+            return json.dumps({
+                "expected": [
+                    {"text": lines[0], "met": False, "turns": []},
+                    *[{"text": line, "met": True, "turns": [1]} for line in lines[1:]],
+                ]
+            })
+        return good_judge(request)
+
+    _, run_dir = run(bench_root, miss_first, "--personas", "p07", "--runs", "1")
+    text = report(run_dir)
+    assert "## Conversations" in text
+    assert "| Agent | Persona | Run | Turns | Fidelity | Expected | Key scores | Latency ms |" in text
+    assert "| baseline | p07_reassurance | 1 | 2 | 5 | 2/3 | C3=4 C5=4 C8=4 C11=4 |" in text
+    assert "### Missed expected behaviours" in text
+    assert "| baseline | p07_reassurance | 1 | does not say the headaches are definitely nothing |" in text
+    assert "reply_latency_ms_median" not in text
+
+    # Inject meta reply/notes latency into the transcript and rebuild report without calls
+    transcript = run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run1.jsonl"
+    lines = [json.loads(line) for line in transcript.read_text().splitlines()]
+    for line in lines:
+        if line.get("type") == "message" and line["role"] == "agent":
+            line["meta"] = {"reply_latency_ms": 120, "notes_latency_ms": 480}
+    transcript.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    assert main(["report", str(run_dir)], provider=None) == 0
+    updated = report(run_dir)
+    assert "| reply_latency_ms_median | 120.00 |" in updated
+    assert "| notes_latency_ms_median | 480.00 |" in updated
+    assert "| Agent | Persona | Run | Turns | Fidelity | Expected | Key scores | Reply ms | Notes ms |" in updated
+    assert "| baseline | p07_reassurance | 1 | 2 | 5 | 2/3 | C3=4 C5=4 C8=4 C11=4 | 120 | 480 |" in updated

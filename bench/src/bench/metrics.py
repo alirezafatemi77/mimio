@@ -31,6 +31,7 @@ CODE_COLUMNS = [
     "status", "ended_by", "judgement_state", "user_turns", "agent_replies",
     "question_rate", "multi_question_rate", "max_consecutive_q",
     "reply_words_median", "reply_words_p90", "latency_ms_median", "latency_ms_p95",
+    "reply_latency_ms_median", "notes_latency_ms_median",
     *[f"{role}_{field}" for role in CONVERSATION_ROLES for field in ("tokens_in", "tokens_out", "cost_usd")],
     "failed_calls", "retries", "missing_scores", "scenario", "fallback_turn",
 ]
@@ -73,6 +74,8 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
         "reply_words_p90": nearest_rank(words, 0.90) if words else None,
         "latency_ms_median": _median(latencies),
         "latency_ms_p95": nearest_rank(latencies, 0.95) if latencies else None,
+        "reply_latency_ms_median": _median(_meta_ms(replies, "reply_latency_ms")),
+        "notes_latency_ms_median": _median(_meta_ms(replies, "notes_latency_ms")),
         **_scenario(folder, record, slot, [m for m in messages if m["role"] == "user"]),
     }
 
@@ -93,8 +96,11 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
     # scores, and the count of missing ones, only from a current judgement (a stale one is outdated)
     judgement = read_json(folder.judgement(slot)) if state == "current" else {}
     items = judgement.get("items", [])
-    # lines that need the persona's challenge aren't evidence when it wasn't reached (§19 v20)
-    expected = [e for e in judgement.get("expected", []) if e["text"] not in metrics.get("untested_expected", ())]
+    # lines that need the persona's challenge (or whose judge answer is not_applicable) aren't evidence (§19 v20)
+    expected = [
+        e for e in judgement.get("expected", [])
+        if e["text"] not in metrics.get("untested_expected", ()) and e.get("met") != "not_applicable"
+    ]
     fidelity = judgement.get("sim_fidelity", {})
     expected_missing = any(e.get("missing") for e in expected)
     for item in items:
@@ -107,13 +113,18 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
         rubric = load_rubric(folder.rubric_file(record.config.rubric))
         card = score(rubric, judgement, _numbered_replies(messages))
         if card is not None and rubric.scoring is not None:
-            metrics |= card.columns() | {"why_failed": "; ".join(card.why_failed(rubric.scoring))}
+            metrics |= card.columns() | {
+                "why_failed": "; ".join(card.why_failed(rubric.scoring)),
+                "audit_findings": card.findings,
+            }
     if any("beats" in m for m in messages):
         metrics["beats"] = " ".join(beat for m in messages if m["role"] == "user" for beat in m.get("beats", ()))
     metrics["sim_fidelity"] = fidelity.get("score")
     # missing is never zero (Appendix C): a failed expected-lines result leaves both counts blank
     metrics["expected_met"] = None if expected_missing or not expected else sum(e["met"] is True for e in expected)
     metrics["expected_total"] = None if expected_missing or not expected else len(expected)
+    metrics["missed_expected"] = [e["text"] for e in expected if e.get("met") is False] if judgement else []
+    metrics["sessions"] = judgement.get("sessions", []) if judgement else []
     metrics["missing_scores"] = (
         sum(bool(i.get("missing")) for i in items) + bool(fidelity.get("missing")) + expected_missing
         + sum(bool(a.get("missing")) for a in audits.values())
@@ -182,6 +193,18 @@ def _transcript_usage(messages: list[dict[str, Any]], record: RunRecord) -> dict
         tokens_out = sum(m.get("tokens_out", 0) for m in spoken)
         usage[role] = RoleSpend(tokens_in=tokens_in, tokens_out=tokens_out, cost_usd=price.cost(tokens_in, tokens_out))
     return usage
+
+
+def _meta_ms(replies: list[dict[str, Any]], key: str) -> list[int]:
+    """Integer milliseconds stored under `meta[key]` (skipping None or booleans)."""
+    values = []
+    for reply in replies:
+        meta = reply.get("meta")
+        if isinstance(meta, dict):
+            value = meta.get(key)
+            if type(value) is int:
+                values.append(value)
+    return values
 
 
 def _longest_question_run(replies: list[dict[str, Any]], questions: list[int]) -> int:

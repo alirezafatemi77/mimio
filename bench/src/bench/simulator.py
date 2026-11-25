@@ -117,8 +117,25 @@ class Simulator:
         ]
         result = self._client.complete("user_sim", [system, *flipped])
         text, ended, flags, marked = split_all_markers(result.text)  # markers never reach the agent, whatever the prompt
+        tokens_in, tokens_out, latency_ms, calls = result.tokens_in, result.tokens_out, result.latency_ms, 1
+        if not text and not ended:
+            retry_system = Message(
+                role="system",
+                content=prompt + "\n\nYour previous reply was empty. Reply with one short, non-empty in-character message only.",
+            )
+            result = self._client.complete("user_sim", [retry_system, *flipped])
+            text, ended, flags, marked = split_all_markers(result.text)
+            tokens_in += result.tokens_in
+            tokens_out += result.tokens_out
+            latency_ms += result.latency_ms
+            calls += 1
+            if not text and not ended:
+                raise RuntimeError(
+                    f"user simulator returned an empty reply twice (finish_reason={result.finish_reason!r}; "
+                    "check max_tokens or reasoning_effort)"
+                )
         beats = tuple(b for b in marked if b in self._persona.beats)  # an id the script doesn't have is dropped
-        usage = Usage(tokens_in=result.tokens_in, tokens_out=result.tokens_out, latency_ms=result.latency_ms, calls=1)
+        usage = Usage(tokens_in=tokens_in, tokens_out=tokens_out, latency_ms=latency_ms, calls=calls)
         return SimTurn(
             text=text,
             ended=ended,
