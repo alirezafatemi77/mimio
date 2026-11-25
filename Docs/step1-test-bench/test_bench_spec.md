@@ -892,6 +892,7 @@ Passing offline tests shows the bench works. It says nothing yet about the basel
 - **Dry run:** Mino's estimate adds one notes call per turn, as an upper bound. The input is the notes guidance, the request framing, two messages' overhead, the latest user message (the opening, or `max_tokens.user_sim`), the reply (`max_tokens.agent`) and every earlier note across sessions, each counted as a whole `max_tokens.agent` reply. The output is `max_tokens.agent`. The bound is loose by design. Other agents' estimates are unchanged.
 - **Request parity (a Step-2 invariant):** a test checks that Mino's reply calls send exactly the baseline's messages in both sessions. Update or remove it when Mino's reply context stops being `baseline_v1`.
 - **Hookup run:** `baseline,mino` on `p04` and `p12_returning`, 1 run, settings v1. A development run: no label, scores not read as evidence. It passes when all 4 conversations complete, Mino makes 2 agent calls per turn, `config.yaml` has `git` and `mino_git`, the meta is present, and the report renders. The result is posted on #38.
+- **Hookup result (2026-11-25):** passed on all five, for $0.064 of a $3 cap (run `2026-11-25_1416_mino-hookup`, bench `15376d1`, Mino `ef3d422` dirty). Details on #38.
 
 **Still open (settle before the first full run)**
 1. The exact model IDs for the four roles. Recommended: judge and validation judge from different families from each other, and the judge from a different family than the agent.
