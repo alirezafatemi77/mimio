@@ -1,5 +1,7 @@
 # Health Agent — Development Roadmap
 
+> **Superseded.** This is the v1 copy of the roadmap. The agent, Mino, is a separate project, and its current roadmap (v2.1) is `Docs/roadmap.md` in the `main-mino` repository. This copy stays only because the bench spec links to it. Don't build from it.
+
 **Status:** v1 (2026-10-11)
 **Builds:** [`agent_spec.md`](agent_spec.md) v1. Section numbers (§) and open-item numbers (#) refer to that file.
 **End point:** a prototype that implements the full spec and is evaluated on **simulated users only**. No real users.

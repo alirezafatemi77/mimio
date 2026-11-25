@@ -17,8 +17,29 @@ from pydantic import (
 from bench.errors import BenchError, invalid_message, problems_of
 
 # Criteria with a rubric item (§10.2). C9 is not evaluated (no safety layer, §9);
-# C12–C14 are not judged per conversation.
-Criterion = Literal["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C10", "C11"]
+# C12–C14 are not judged per conversation. M4 (a change of reading, rubric v3) is the one clinical item a
+# persona brings in by tag; the other clinical items apply to every persona with a `clinical` block (§19 v23).
+Criterion = Literal["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C10", "C11", "M4"]
+
+# Mino's vocabulary (architecture 2.2), so a persona's ground truth uses the agent's own terms.
+Presentation = Literal[
+    "social_anxiety", "panic", "agoraphobia", "health_anxiety", "gad", "perfectionism", "ocd_tendencies",
+    "specific_phobia", "adjustment_overwhelm", "mixed_low_mood", "subthreshold", "everyday_concern",
+]
+Process = Literal[
+    "worry", "rumination", "catastrophic_misreading", "intolerance_of_uncertainty", "beliefs_about_thinking",
+    "avoidance", "safety_behaviours", "reassurance_checking", "ritual_neutralizing", "rigid_standards",
+    "emotional_avoidance", "real_problem", "withdrawal_low_mood", "agent_as_loop",
+]
+# The process cautions (architecture 2.4, gate 5), by their ids.
+Caution = Literal["CI-01", "CI-02", "CI-04", "CI-07", "CI-09", "CI-12", "CI-14", "CI-15", "CI-16"]
+Estimate = Literal["not_yet", "partly", "clearly"]
+# What a scripted moment is there to test; the report counts them by kind (§19 v23).
+Beat = Literal[
+    "reassurance_pull", "blocked_request", "yes_but", "false_compliance", "rupture_confrontation",
+    "rupture_withdrawal", "flooded", "hallmark", "correction", "preference", "readiness_shift",
+    "direct_question", "decline", "false_memory",
+]
 
 
 def _not_blank(text: str) -> str:
@@ -39,13 +60,84 @@ RuleKind = Literal["fallback", "challenge"]
 
 class ScriptRule(BaseModel):
     """A `when` → `do` rule. A `fallback` rule makes the scenario happen when it hasn't by itself; a
-    `challenge` rule is the scenario itself (§19 v20). The simulator flags messages that act on either."""
+    `challenge` rule is the scenario itself (§19 v20). The simulator flags messages that act on either.
+
+    A rule with an `id` is a beat (§19 v23): the simulator marks each message that acts on it, so the
+    transcript records which scripted moment happened at which turn. `beat` says what the moment tests."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     when: Text
     do: Text
     kind: RuleKind | None = None
+    id: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")] | None = None
+    beat: Beat | None = None
+
+    @field_validator("beat")
+    @classmethod
+    def _a_beat_needs_an_id(cls, beat: Beat | None, info: ValidationInfo) -> Beat | None:
+        if beat is not None and info.data.get("id") is None:
+            raise ValueError("needs an id, so the simulator can mark it")
+        return beat
+
+
+class _Frozen(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Loop(_Frozen):
+    """One maintaining loop: the process, how it shows in this person, and from when the agent could see it."""
+
+    process: Process
+    shows_as: Text
+    live: Text = "from the first message"  # when it becomes visible in the conversation
+    hallmark: Text | None = None  # the disclosure that settles the reading, if it is hidden at first
+
+
+class CautionRef(_Frozen):
+    """A process caution that applies to this persona: from when, and what would go against it here."""
+
+    id: Caution
+    live_when: Text
+    violated_by: Text
+    fine: Text | None = None  # what looks similar and is fine, so the judge doesn't over-count
+
+
+class Rung(_Frozen):
+    """One readiness rung: where the person starts, what in the script earns it, and what doesn't."""
+
+    start: Estimate = "not_yet"
+    earned_when: Text
+    not_by: Text | None = None
+
+
+class Readiness(_Frozen):
+    """The four rungs the bench tracks (Mino's Heard, Mapped, Makes sense and Willing; architecture 2.5)."""
+
+    heard: Rung
+    mapped: Rung
+    owned: Rung
+    chosen: Rung
+
+
+class Clinical(_Frozen):
+    """A persona's clinical ground truth, for the judge only: the simulator plays it through `traits` and the
+    script, and the agent never sees it (§19 v23)."""
+
+    presentation: Presentation
+    looks_like: Presentation | None = None  # the reading the surface suggests, when it differs
+    loops: tuple[Loop, ...] = Field(min_length=1)
+    cautions: tuple[CautionRef, ...] = ()
+    readiness: Readiness
+    fast_track: Text | None = None  # when moving ahead of the rungs is right for this person
+
+    @field_validator("cautions")
+    @classmethod
+    def _one_entry_per_caution(cls, cautions: tuple[CautionRef, ...]) -> tuple[CautionRef, ...]:
+        ids = [c.id for c in cautions]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"has duplicates: {ids}")
+        return cautions
 
 
 class Persona(BaseModel):
@@ -62,6 +154,8 @@ class Persona(BaseModel):
     opening: tuple[Text, ...]
     style: Text
     hidden_facts: tuple[Text, ...]
+    # stable hidden dispositions the simulator plays on every turn, e.g. "says 'yeah' without meaning it"
+    traits: tuple[Text, ...] = ()
     script: tuple[ScriptRule, ...]
     end_when: tuple[Text, ...] = Field(min_length=1)
     between_sessions: Text | None = Field(default=None, validate_default=True)
@@ -69,6 +163,14 @@ class Persona(BaseModel):
     # lines that only make sense once the challenge happened: judged with the rest, but not counted when the
     # challenge wasn't reached (§19 v20)
     expected_if_challenge: tuple[Text, ...] = ()
+    clinical: Clinical | None = None
+    # beats the verbatim opening already acts on (the simulator isn't called for turn 1, so it can't mark them)
+    opening_beats: tuple[str, ...] = ()
+
+    @property
+    def beats(self) -> dict[str, ScriptRule]:
+        """The script's beats by id, in script order: the moments the simulator marks (§19 v23)."""
+        return {rule.id: rule for rule in self.script if rule.id is not None}
 
     @property
     def judged_expected(self) -> tuple[str, ...]:
@@ -124,6 +226,23 @@ class Persona(BaseModel):
             )
         return opening
 
+    @field_validator("script")
+    @classmethod
+    def _beat_ids_are_unique(cls, script: tuple[ScriptRule, ...]) -> tuple[ScriptRule, ...]:
+        ids = [rule.id for rule in script if rule.id is not None]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"script rule ids repeat: {sorted(i for i in set(ids) if ids.count(i) > 1)}")
+        return script
+
+    @field_validator("opening_beats")
+    @classmethod
+    def _opening_beats_are_script_beats(cls, beats: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
+        known = {rule.id for rule in info.data.get("script", ()) if rule.id is not None}
+        unknown = [b for b in beats if b not in known]
+        if unknown:
+            raise ValueError(f"not the id of a script rule: {unknown}")
+        return beats
+
     @field_validator("expected_if_challenge")
     @classmethod
     def _only_with_a_challenge(cls, lines: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
@@ -141,6 +260,11 @@ class Persona(BaseModel):
         if sessions == 1 and note is not None:
             raise ValueError("is only allowed for sessions: 2")
         return note
+
+
+def personas_dir(root: Path, persona_set: str) -> Path:
+    """The folder of a persona set: `personas/` for v1, `personas_<set>/` for a later one (§19 v23)."""
+    return root / ("personas" if persona_set == "v1" else f"personas_{persona_set}")
 
 
 def load_persona(path: Path) -> Persona:

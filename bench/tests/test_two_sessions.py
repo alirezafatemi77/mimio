@@ -8,14 +8,14 @@ from bench.agents.baseline import BaselineAgent
 from bench.cli import main
 from bench.config import load_config
 from bench.llm import FakeProvider, LLMClient
-from conftest import EchoAgent, RETURNING_PERSONA, add_persona, good_judge, only_returning_persona, read_jsonl
+from conftest import CONFIG_TEMPLATE, EchoAgent, RETURNING_PERSONA, add_persona, good_judge, only_returning_persona, read_jsonl
 
 BENCH = Path(__file__).parents[1]
 HEADING = "Earlier conversation with this person, one week ago"
 
 
 def test_the_baseline_sees_session_1_in_session_2(tmp_path: Path) -> None:
-    config = load_config(BENCH / "bench.yaml")
+    config = load_config(CONFIG_TEMPLATE)
     provider = FakeProvider({"agent": ["glad you wrote", "that's good to hear"]})
     agent = BaselineAgent(LLMClient(config, provider, tmp_path / "calls.jsonl"), config, BENCH / "prompts")
 

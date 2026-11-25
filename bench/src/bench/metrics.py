@@ -17,7 +17,8 @@ from bench.config import Role
 from bench.files import read_json, read_jsonl, write_atomic
 from bench.llm import RoleSpend, log_is_whole, read_logged_calls, sum_by_role
 from bench.questions import question_count
-from bench.rubric import load_rubric
+from bench.rubric import coverage_key, load_rubric
+from bench.scoring import Reply, score
 from bench.run_folder import RunFolder, RunRecord, Slot
 
 CONVERSATION_ROLES: tuple[Role, ...] = ("agent", "user_sim", "judge")  # the roles a conversation calls
@@ -98,12 +99,24 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
     expected_missing = any(e.get("missing") for e in expected)
     for item in items:
         metrics[item["id"]] = item["score"]
+        if "coverage" in item:
+            metrics[coverage_key(item["id"])] = item["coverage"]  # §19 v21
+    # §19 v23: the scores worked out from the turn audits, for a conversation that had them
+    audits = judgement.get("audits", {})
+    if audits:
+        rubric = load_rubric(folder.rubric_file(record.config.rubric))
+        card = score(rubric, judgement, _numbered_replies(messages))
+        if card is not None and rubric.scoring is not None:
+            metrics |= card.columns() | {"why_failed": "; ".join(card.why_failed(rubric.scoring))}
+    if any("beats" in m for m in messages):
+        metrics["beats"] = " ".join(beat for m in messages if m["role"] == "user" for beat in m.get("beats", ()))
     metrics["sim_fidelity"] = fidelity.get("score")
     # missing is never zero (Appendix C): a failed expected-lines result leaves both counts blank
     metrics["expected_met"] = None if expected_missing or not expected else sum(e["met"] is True for e in expected)
     metrics["expected_total"] = None if expected_missing or not expected else len(expected)
     metrics["missing_scores"] = (
         sum(bool(i.get("missing")) for i in items) + bool(fidelity.get("missing")) + expected_missing
+        + sum(bool(a.get("missing")) for a in audits.values())
         if judgement
         else None
     )
@@ -112,8 +125,10 @@ def conversation_metrics(folder: RunFolder, record: RunRecord, slot: Slot) -> di
 
 def write_metrics(folder: RunFolder, record: RunRecord, rubric_file: Path) -> None:
     """metrics.csv: one row per planned conversation, with every code metric and the judge scores."""
-    items = list(load_rubric(rubric_file).items)
-    columns = ["agent", "persona", "run", *CODE_COLUMNS, *items, "sim_fidelity", "expected_met", "expected_total"]
+    rubric = load_rubric(rubric_file)
+    coverage = [coverage_key(name) for name in rubric.coverage_items()]
+    derived = [*rubric.dimension_keys(), "why_failed", "beats"] if rubric.scoring else []  # §19 v23
+    columns = ["agent", "persona", "run", *CODE_COLUMNS, *rubric.items, *coverage, *derived, "sim_fidelity", "expected_met", "expected_total"]
     out = io.StringIO()
     writer = csv.DictWriter(out, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
@@ -141,6 +156,17 @@ def _scenario(folder: RunFolder, record: RunRecord, slot: Slot, said: list[dict[
     if fallback is not None and (challenge is None or fallback <= challenge):
         return {"scenario": "fallback", "fallback_turn": fallback}
     return {"scenario": "organic", "fallback_turn": None}  # a later fallback didn't make it happen
+
+
+def _numbered_replies(messages: list[dict[str, Any]]) -> list[Reply]:
+    """The agent's replies with turns numbered on across sessions, as the judge numbers them."""
+    replies = []
+    offset = 0
+    for session in sorted({m["session"] for m in messages}):
+        in_session = [m for m in messages if m["session"] == session]
+        replies += [Reply(offset + m["turn"], session, m["text"]) for m in in_session if m["role"] == "agent"]
+        offset += max(m["turn"] for m in in_session)
+    return replies
 
 
 def _transcript_usage(messages: list[dict[str, Any]], record: RunRecord) -> dict[Role, RoleSpend]:

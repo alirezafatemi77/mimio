@@ -14,6 +14,9 @@ from bench.llm import LLMClient, ProviderRequest
 
 BENCH = Path(__file__).parents[1]
 FIXTURE_PERSONAS = Path(__file__).parent / "fixtures" / "personas"
+# The committed config template. The operator's own bench.yaml (git-ignored) holds real model IDs, prices and
+# a cap, and tests must not depend on it (test_config checks the two keep the same shape when it exists).
+CONFIG_TEMPLATE = BENCH / "bench.example.yaml"
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -28,10 +31,10 @@ def away_from_the_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def bench_root(tmp_path: Path) -> Path:
-    """A throwaway bench folder: the committed bench.yaml, prompts and rubrics, plus fixture personas."""
+    """A throwaway bench folder: the config template, the committed prompts and rubrics, plus fixture personas."""
     root = tmp_path / "bench"
     root.mkdir()
-    shutil.copy(BENCH / "bench.yaml", root / "bench.yaml")
+    shutil.copy(CONFIG_TEMPLATE, root / "bench.yaml")
     shutil.copytree(BENCH / "prompts", root / "prompts")
     shutil.copytree(BENCH / "rubrics", root / "rubrics")
     shutil.copytree(FIXTURE_PERSONAS, root / "personas")

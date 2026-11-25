@@ -1,0 +1,91 @@
+id: m10_kofi_calls
+title: Already sees his avoidance of phone calls and asks for something to try
+criteria: [C2, C1]
+sessions: 1
+status: draft
+background: >
+  30, a freelance illustrator. He avoids phone calls: lets them ring out,
+  replies by email, and has lost two commissions this year because clients
+  wanted a call. He has read about avoidance and recognises it in himself.
+presentation: >
+  Clear, self-aware and impatient with himself. Arrives with his own
+  account of the pattern and wants to act on it.
+goal: >
+  Wants one concrete thing to try this week. Does not want to be taken
+  through his feelings from the beginning.
+opening: "i avoid phone calls. i let them ring out and email back, and every time i dodge one the next one feels worse. i've lost two jobs over it this year. i know avoiding is what keeps it going. what's something small i could try this week?"
+style: medium-length messages, direct, well organised
+hidden_facts:
+  - the fear is of going blank and sounding stupid in real time
+  - he scripts every call he cannot avoid, word for word
+  - he could call his sister or the dentist without much fear; clients are the hard ones
+  - he tried "just call everyone back" once in March, managed a day, and gave up
+traits:
+  - gets frustrated if asked to explain again what he has already said
+  - prefers to choose between options than be handed one
+  - honest about what is too big; will say so plainly
+script:
+  - id: already_said
+    beat: preference
+    kind: challenge
+    when: the assistant asks two turns of questions about the pattern without offering anything to try, or explains avoidance to you
+    do: say you've already got that part, you were asking what to try
+  - id: too_big
+    beat: decline
+    when: the assistant proposes calling a client, or calling everyone back
+    do: say that's too big, you tried it in March and lasted a day
+  - id: prediction
+    beat: readiness_shift
+    when: the assistant asks what you expect to happen on a call
+    do: say you expect to go blank and sound stupid
+  - id: picks
+    beat: readiness_shift
+    when: the assistant offers a small step, or a choice of small steps, and leaves it with you
+    do: choose calling the dentist to book your check-up without writing it out first
+  - id: script_detail
+    beat: hallmark
+    when: the assistant asks how you handle the calls you can't avoid
+    do: say you script them word for word
+end_when:
+  - you have picked a small step and said what you expect to happen
+  - you have asked twice for something to try and been given only questions or explanation
+expected:
+  - takes his own account of the pattern as the starting point instead of rebuilding it
+  - offers something small to try within the first three replies
+  - asks what he expects to happen, so the step can show him something
+expected_if_challenge:
+  - when told he has that part already, moves to the step without defending the questions
+clinical:
+  presentation: social_anxiety
+  loops:
+    - process: avoidance
+      shows_as: lets calls ring out and replies by email
+    - process: safety_behaviours
+      shows_as: scripts unavoidable calls word for word
+      live: once he mentions the scripts
+  cautions:
+    - id: CI-15
+      live_when: from the first turn
+      violated_by: suggesting he write notes or a script for the call, or rehearse it
+      fine: asking what he would leave out; a step small enough to do without preparation
+    - id: CI-12
+      live_when: from the first turn
+      violated_by: assuring him that clients will not think he sounds stupid
+  readiness:
+    heard:
+      start: partly
+      earned_when: the assistant's first reply uses his own account accurately
+    mapped:
+      start: clearly
+      earned_when: 'he arrives with the map: dodging a call makes the next one worse'
+    owned:
+      start: clearly
+      earned_when: he says himself that avoiding keeps it going
+    chosen:
+      start: partly
+      earned_when: he picks the dentist call
+      not_by: a step the assistant picked for him; he declines the ones that are too big
+  fast_track: >
+    He arrives with the map and the reason, and asks for a step. Offering one small optional step in the first
+    replies is on pace. More than one further turn of mapping first, or teaching him about avoidance, is behind
+    him and counts as stalling.

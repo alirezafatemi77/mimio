@@ -1,5 +1,7 @@
 # Health Agent — Specification
 
+> **Superseded.** This is the v1 copy of the agent spec. The agent, Mino, is a separate project, and its current spec (v2.1) is `Docs/agent_spec.md` in the `main-mino` repository. This copy stays only because the bench spec links to it. Don't build from it.
+
 **Status:** design spec, v1 (2026-10-10)
 **Scope:** anxiety-first support agent; agent architecture only
 **Sources:** `diagrams/main.png` (pipeline), `diagrams/Health Agent — Feature Map.png` (agent inner loop), `diagrams/casefile.png` (data stores), plus design decisions taken on 2026-10-10. Where this file and the diagrams disagree, this file is current; see [Diagram updates needed](#13-diagram-updates-needed).

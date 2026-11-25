@@ -11,7 +11,7 @@ from bench.config import load_config
 from bench.env import load_env
 from bench.errors import BenchError
 from bench.llm import real_provider
-from conftest import BENCH, EditConfig
+from conftest import CONFIG_TEMPLATE, EditConfig
 
 KEY = "CHEAPERINFERENCE_API_KEY"
 
@@ -71,7 +71,7 @@ def test_a_malformed_line_is_an_error_that_never_shows_a_value(tmp_path: Path) -
 def test_the_real_provider_uses_the_key_from_env(tmp_path: Path) -> None:
     root = repo(tmp_path)
     (root / ".env").write_text(f"{KEY}=sk-test-123\n")
-    data = yaml.safe_load((BENCH / "bench.yaml").read_text())
+    data = yaml.safe_load((CONFIG_TEMPLATE).read_text())
     data["run"]["max_cost_usd"] = 1.0
     data["prices_usd_per_mtok"] = {model: {"in": 1.0, "out": 1.0} for model in data["prices_usd_per_mtok"]}
     (root / "bench" / "bench.yaml").write_text(yaml.safe_dump(data))

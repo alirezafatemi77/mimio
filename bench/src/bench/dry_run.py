@@ -43,7 +43,10 @@ def estimate(config: Config, root: Path, agent_count: int, personas: list[Person
     rubric = load_rubric(rubric_path(root, config.rubric))
     judge_prompts = load_judge_prompts(root, config.prompts.judge)
     judge_template = max(_tokens(t) for t in judge_prompts)
-    judge_anchors = max(_tokens(i.question + i.anchor_text()) for i in [*rubric.items.values(), rubric.sim_fidelity])
+    judge_anchors = max(
+        [_tokens(i.question + i.anchor_text()) for i in [*rubric.items.values(), rubric.sim_fidelity]]
+        + [_tokens(a.instructions + a.check_text()) for a in rubric.audits.values()]
+    )
     judge_out = config.max_tokens.judge
     for persona in personas:
         sim_system = _tokens(render_prompt(template, persona, turns, turns))  # longest at the last turn
@@ -74,7 +77,8 @@ def estimate(config: Config, root: Path, agent_count: int, personas: list[Person
         first_try = judge_template + _tokens(persona_text(persona)) + transcript + judge_anchors
         # the retry sends back its own reply and the error (cut to ERROR_LIMIT characters)
         retry = first_try + judge_out + _tokens(RETRY) + math.ceil(ERROR_LIMIT / CHARS_PER_TOKEN)
-        calls = len(rubric.applicable(persona)) + 2
+        audits = len(rubric.audits_for(persona)) if judge_prompts.audit else 0  # §19 v23
+        calls = len(rubric.applicable(persona)) + 2 + audits
         judge.calls += 2 * calls
         judge.tokens_in += calls * (first_try + retry)
         judge.tokens_out += calls * 2 * judge_out

@@ -11,14 +11,14 @@ import yaml
 from bench.config import Config
 from bench.llm import BudgetExhausted, FakeProvider, LLMClient, Message
 
-BENCH_YAML = Path(__file__).parents[1] / "bench.yaml"
+from conftest import CONFIG_TEMPLATE
 
 # Fake tokens are word counts: this prompt is 3 tokens in, each reply "a b" is 2 tokens out.
 PROMPT = [Message(role="user", content="one two three")]
 
 
 def config(max_cost_usd: float | None = None, agent_price: tuple[float, float] = (2.0, 10.0)) -> Config:
-    data: dict[str, Any] = yaml.safe_load(BENCH_YAML.read_text())
+    data: dict[str, Any] = yaml.safe_load(CONFIG_TEMPLATE.read_text())
     data["run"]["max_cost_usd"] = max_cost_usd
     data["prices_usd_per_mtok"]["<agent-model-id>"] = {"in": agent_price[0], "out": agent_price[1]}
     return Config.model_validate(data)

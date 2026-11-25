@@ -8,7 +8,7 @@ from typing import Any, Literal, NamedTuple
 from bench.config import Bootstrap, Compare
 from bench.errors import BenchError
 from bench.metrics import Metrics, nearest_rank
-from bench.rubric import Rubric
+from bench.rubric import Rubric, coverage_key
 from bench.run_folder import MIN_FIDELITY, RunRecord, Slot
 
 BASELINE = "baseline"  # every comparison re-runs it in the same run
@@ -52,16 +52,19 @@ class Pair(NamedTuple):
 
     persona: str
     run: int
-    baseline: int
-    candidate: int
+    baseline: float  # a whole number for an item's score; a derived score (§19 v23) has decimals
+    candidate: float
 
 
 NOT_REACHED = "challenge not reached"
+COVERAGE = "coverage"  # the reason's start for a conversation that didn't test an item: "coverage limited"
 
 
-def why_unusable(m: dict[str, Any], item: str | None = None) -> str | None:
+def why_unusable(m: dict[str, Any], item: str | None = None, coverage: bool = True) -> str | None:
     """§11.1: why a conversation can't be used (for `item`, if given: its score must be present), or None.
-    A usable one is complete, judged in this round, and its simulator played the persona well enough."""
+    A usable one is complete, judged in this round, and its simulator played the persona well enough.
+    For an item whose coverage was recorded, it must also have tested the item (§19 v21), unless
+    `coverage` is False: then a limited or untested conversation counts as usable."""
     if m["status"] != "complete":
         return str(m["status"]).replace("_", " ")
     if m["judgement_state"] != "current":
@@ -74,6 +77,8 @@ def why_unusable(m: dict[str, Any], item: str | None = None) -> str | None:
         return f"missing {item}"
     if item is not None and item in m.get("untested", ()):
         return NOT_REACHED  # its challenge didn't happen, so it isn't evidence for this item (§19 v20)
+    if item is not None and coverage and m.get(coverage_key(item)) not in (None, "tested"):
+        return f"{COVERAGE} {m[coverage_key(item)]}"  # it didn't test the item: counted apart (§19 v21)
     return None
 
 
@@ -123,10 +128,13 @@ def unmatched(
                     continue
                 reason = why_unusable(m)
                 each = {i: why_unusable(m, i) for i in left}
-                unreached = [i for i in left if each[i] == NOT_REACHED]
-                missing = [i for i in left if each[i] and each[i] != NOT_REACHED]
-                parts = [f"{NOT_REACHED} ({', '.join(unreached)})"] if unreached else []
-                parts += ["missing " + ", ".join(missing)] if missing else []
+                groups: dict[str, list[str]] = {}  # each reason and its items: not reached, coverage, missing
+                for i in left:
+                    why_item = each[i]
+                    if why_item is not None:
+                        groups.setdefault("missing" if why_item.startswith("missing ") else why_item, []).append(i)
+                order = sorted(groups, key=lambda r: (r != NOT_REACHED, r == "missing", r))
+                parts = ["missing " + ", ".join(groups[r]) if r == "missing" else f"{r} ({', '.join(groups[r])})" for r in order]
                 if reason or parts:
                     why.append(f"{name}: {reason or ' and '.join(parts)}")
             out.append(Unmatched(persona, k, left, left == items, "; ".join(why)))
@@ -183,7 +191,7 @@ def interval(pairs: list[Pair], bootstrap: Bootstrap, level: float) -> tuple[flo
     """§11.2: the bootstrap interval of the difference. Each resample redraws every persona's matched
     slots from that persona's own, with replacement. A fresh generator from the configured seed for every
     item, so an item's interval is the same however many other items there are."""
-    by_persona: dict[str, list[int]] = {}
+    by_persona: dict[str, list[float]] = {}
     for p in pairs:
         by_persona.setdefault(p.persona, []).append(p.candidate - p.baseline)
     groups = [by_persona[persona] for persona in sorted(by_persona)]
@@ -191,6 +199,15 @@ def interval(pairs: list[Pair], bootstrap: Bootstrap, level: float) -> tuple[flo
     means = [sum(sum(rng.choices(group, k=len(group))) for group in groups) / len(pairs) for _ in range(bootstrap.resamples)]
     tail = (1 - level) / 2
     return nearest_rank(means, tail), nearest_rank(means, 1 - tail)
+
+
+def too_few_tested(pairs: list[Pair], compare: Compare) -> str | None:
+    """§19 v21: why an item that records coverage has too few matched tested slots to be Promising, or None."""
+    personas = len({p.persona for p in pairs})
+    if len(pairs) >= compare.min_tested_slots and personas >= compare.min_tested_personas:
+        return None
+    return (f"too few tested slots: {len(pairs)} from {personas} persona{'' if personas == 1 else 's'}; "
+            f"needs {compare.min_tested_slots} from {compare.min_tested_personas}")
 
 
 def label(item: str, diff: float, compare: Compare) -> Label:

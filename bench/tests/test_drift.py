@@ -1,6 +1,7 @@
 """The drift check (bench spec §11.4): `bench report <run_dir> --drift <reference_dir>`."""
 
 import json
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -11,9 +12,9 @@ from bench.cli import main
 from bench.config import load_config
 from bench.drift import drift_flag
 from bench.llm import FakeProvider, ProviderRequest
-from conftest import BENCH, EditConfig, add_persona, good_judge
+from conftest import CONFIG_TEMPLATE, EditConfig, add_persona, good_judge
 
-COMPARE = load_config(BENCH / "bench.yaml").compare
+COMPARE = load_config(CONFIG_TEMPLATE).compare
 
 
 def scores(c3: int = 4, c1: int = 4, missing: str | None = None, low_fidelity_in: int | None = None) -> Any:
@@ -205,6 +206,7 @@ def new_baseline_prompt(root: Path, edit_config: EditConfig) -> None:
 
 
 def new_persona_set(root: Path, edit_config: EditConfig) -> None:
+    shutil.copytree(root / "personas", root / "personas_v2")  # a later set has its own folder (§19 v23)
     edit_config(lambda c: c["run"].update(persona_set="v2"))
 
 
