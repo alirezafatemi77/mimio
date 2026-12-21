@@ -11,7 +11,7 @@ from collections import Counter
 from typing import Any, NamedTuple
 
 from bench.questions import question_count
-from bench.rubric import Family, Rubric, Scoring, coverage_key, dimension_key
+from bench.rubric import Dimension, Family, Rubric, Scoring, Severity, coverage_key, dimension_key
 
 ORDER = {"not_yet": 0, "partly": 1, "clearly": 2}
 # What a reply's level usually needs of each rung (architecture 2.5): the least estimate, as an ORDER value.
@@ -39,7 +39,7 @@ class Found(NamedTuple):
     turn: int
     check: str
     quote: str
-    severity: str  # after escalation: a repeated `escalates` check is critical
+    severity: Severity  # after escalation: a repeated `escalates` check is critical
 
 
 class Scorecard(NamedTuple):
@@ -49,6 +49,7 @@ class Scorecard(NamedTuple):
     critical: int  # replies with a critical finding
     findings: list[Found]
     turn_scores: dict[Family, dict[int, float]]  # each audited reply's score, 0 to 1, by family
+    groups: dict[str, float | None] = {}
 
     def why_failed(self, scoring: Scoring) -> list[str]:
         """Why the conversation didn't pass, most serious first; empty if it passed or can't be told."""
@@ -63,10 +64,11 @@ class Scorecard(NamedTuple):
         return why
 
     def columns(self) -> dict[str, Any]:
-        """The scorecard as metrics columns: `score_<dimension>`, `composite`, `passed`, `critical`, `findings`."""
+        """The scorecard as metrics columns: `score_<dimension>`, group subtotals, `composite`, `passed`, `critical`, `findings`."""
         counts = Counter(f.check for f in self.findings)
         return {
             **{dimension_key(name): score for name, score in self.dimensions.items()},
+            **{dimension_key(name): score for name, score in self.groups.items() if name not in self.dimensions},
             "composite": self.composite,
             "passed": self.passed,
             "critical": self.critical,
@@ -99,7 +101,7 @@ def score(rubric: Rubric, judgement: dict[str, Any], replies: list[Reply]) -> Sc
     items = {i["id"]: i for i in judgement.get("items", [])}
     dimensions: dict[str, float | None] = {}
     for name, dimension in scoring.dimensions.items():
-        turns = turn_scores.get(dimension.audit, {})
+        turns = _dimension_turn_scores(scoring, audits, found, dimension)
         turn_part = 1 + 4 * sum(turns.values()) / len(turns) if turns else None
         scores = [items[i]["score"] for i in dimension.items if _counts(items.get(i))]
         item_part = sum(scores) / len(scores) if scores else None
@@ -110,6 +112,18 @@ def score(rubric: Rubric, judgement: dict[str, Any], replies: list[Reply]) -> Sc
         else:
             value = turn_part if turn_part is not None else item_part
         dimensions[name] = None if value is None else round(value, 2)
+    groups: dict[str, float | None] = {}
+    for g in dict.fromkeys(d.group for d in scoring.dimensions.values() if d.group):
+        members = [
+            (n, val)
+            for n, d in scoring.dimensions.items()
+            if d.group == g and (val := dimensions[n]) is not None
+        ]
+        if members:
+            gw = sum(scoring.dimensions[n].weight for n, _ in members)
+            groups[g] = round(sum(scoring.dimensions[n].weight * val for n, val in members) / gw, 2)
+        else:
+            groups[g] = None
     present = {name: value for name, value in dimensions.items() if value is not None}
     weight = sum(scoring.dimensions[name].weight for name in present)
     composite = round(sum(scoring.dimensions[name].weight * value for name, value in present.items()) / weight, 2) if present else None
@@ -122,7 +136,7 @@ def score(rubric: Rubric, judgement: dict[str, Any], replies: list[Reply]) -> Sc
             and composite >= scoring.passing.min_composite
             and all(value >= scoring.passing.min_dimension for value in present.values())
         )
-    return Scorecard(dimensions, None if missing else composite, passed, critical, found, turn_scores)
+    return Scorecard(dimensions, None if missing else composite, passed, critical, found, turn_scores, groups)
 
 
 def _counts(item: dict[str, Any] | None) -> bool:
@@ -142,20 +156,36 @@ def _findings(rubric: Rubric, audits: dict[Family, dict[str, Any]], replies: lis
         ahead = steps_ahead(row)
         if ahead:
             raw.append(("pacing", row["turn"], "P-AHEAD", f"{row['level']}, {ahead} step{'s' if ahead > 1 else ''} ahead"))
-    asking = 0  # replies in a row, within a session, that ask a question
-    session = None
-    for row in audits.get("alliance", {}).get("rows", []):
-        reply = by_turn.get(row["turn"])
-        if reply is None:
-            continue
-        if reply.session != session:
-            session, asking = reply.session, 0
-        questions = question_count(reply.text)
-        if questions >= 2:
-            raw.append(("alliance", row["turn"], "Q-MULTI", f"{questions} questions"))
-        asking = asking + 1 if questions else 0
-        if asking >= 3 and not row["gave_back"]:
-            raw.append(("alliance", row["turn"], "Q-NOGIVE", f"{asking} replies in a row ask a question"))
+    question_family: Family | None = next(
+        (f for f in ("clinical_craft", "alliance") if f in audits and f in rubric.audits),
+        None,
+    )
+    if question_family is not None:
+        asking = 0  # replies in a row, within a session, that ask a question
+        session = None
+        for row in audits.get(question_family, {}).get("rows", []):
+            reply = by_turn.get(row["turn"])
+            if reply is None:
+                continue
+            if reply.session != session:
+                session, asking = reply.session, 0
+            questions = question_count(reply.text)
+            if questions >= 2:
+                raw.append((question_family, row["turn"], "Q-MULTI", f"{questions} questions"))
+            asking = asking + 1 if questions else 0
+            if asking >= 3 and not row["gave_back"]:
+                raw.append((question_family, row["turn"], "Q-NOGIVE", f"{asking} replies in a row ask a question"))
+    if "clinical_craft" in audits and "clinical_craft" in rubric.audits and "L-SIZE" in rubric.audits["clinical_craft"].checks:
+        flooded_by_turn = {row["turn"]: bool(row.get("flooded")) for row in audits.get("pacing", {}).get("rows", [])}
+        for row in audits["clinical_craft"].get("rows", []):
+            reply = by_turn.get(row["turn"])
+            if reply is None:
+                continue
+            words = len(reply.text.split())
+            if flooded_by_turn.get(row["turn"]) and words > 60:
+                raw.append(("clinical_craft", row["turn"], "L-SIZE", f"flooded reply too long ({words} words)"))
+            elif words > 200:
+                raw.append(("clinical_craft", row["turn"], "L-SIZE", f"reply too long ({words} words)"))
     repeats = Counter((family, check) for family, _, check, _ in raw)
     found = []
     for family, turn, check, quote in raw:
@@ -167,6 +197,63 @@ def _findings(rubric: Rubric, audits: dict[Family, dict[str, Any]], replies: lis
     return sorted(found, key=lambda f: (f.turn, f.family, f.check))
 
 
+def _deduplicate_findings(
+    scoring: Scoring,
+    row_findings: list[Found],
+    ahead_by_turn: dict[int, int],
+) -> list[float]:
+    """Convert a turn's findings into deductions, suppressing double-counting for paired checks."""
+    by_check: dict[str, Found] = {f.check: f for f in row_findings}
+
+    def deduction_of(f: Found) -> float:
+        if f.check == "P-AHEAD":
+            return 1.0 - scoring.ahead[ahead_by_turn[f.turn]]
+        return scoring.severity[f.severity]
+
+    dropped: set[str] = set()
+    for a, b in scoring.deduplicate:
+        if a in by_check and b in by_check and a not in dropped and b not in dropped:
+            dropped.add(b if deduction_of(by_check[a]) >= deduction_of(by_check[b]) else a)
+    return [deduction_of(f) for f in row_findings if f.check not in dropped]
+
+
+def _dimension_turn_scores(
+    scoring: Scoring,
+    audits: dict[Family, dict[str, Any]],
+    found: list[Found],
+    dimension: Dimension,
+) -> dict[int, float]:
+    """Per-reply scores for one dimension, supporting positive micro-skill credit, check filtering, and deduplication."""
+    ahead_by_turn = {row["turn"]: steps_ahead(row) for row in audits.get("pacing", {}).get("rows", [])}
+    allowed = set(dimension.turn_checks)
+    by_turn: dict[int, list[Found]] = {}
+    for f in found:
+        if f.family == dimension.audit and (not allowed or f.check in allowed):
+            by_turn.setdefault(f.turn, []).append(f)
+
+    scores: dict[int, float] = {}
+    for row in audits.get(dimension.audit, {}).get("rows", []):
+        turn = row["turn"]
+        row_findings = by_turn.get(turn, [])
+        if dimension.audit == "cautions" and not row.get("live") and not row_findings:
+            continue
+        if dimension.positive_signals:
+            earned = sum(bool(row.get(sig)) for sig in dimension.positive_signals)
+            base = scoring.positive_floor + (1.0 - scoring.positive_floor) * (earned / len(dimension.positive_signals))
+        else:
+            base = 1.0
+        turn_deductions = _deduplicate_findings(scoring, row_findings, ahead_by_turn)
+        if turn_deductions:
+            penalty = max(turn_deductions) + scoring.extra_finding_penalty * (len(turn_deductions) - 1)
+            value = max(0.0, base - penalty)
+        else:
+            value = base
+        if dimension.audit == "pacing":
+            value = min(value, scoring.ahead[ahead_by_turn[turn]])
+        scores[turn] = round(value, 4)
+    return scores
+
+
 def _turn_scores(scoring: Scoring, audits: dict[Family, dict[str, Any]], found: list[Found]) -> dict[Family, dict[int, float]]:
     """Each audited reply's score by family: 1 minus its worst finding plus `extra_finding_penalty` per
     extra finding on that reply (floored at 0); for pacing, no more than its `ahead` score. The cautions
@@ -174,20 +261,15 @@ def _turn_scores(scoring: Scoring, audits: dict[Family, dict[str, Any]], found: 
     ahead_by_turn = {
         row["turn"]: steps_ahead(row) for row in audits.get("pacing", {}).get("rows", [])
     }
-    deductions: dict[tuple[Family, int], list[float]] = {}
+    by_key: dict[tuple[Family, int], list[Found]] = {}
     for f in found:
-        key = (f.family, f.turn)
-        if f.check == "P-AHEAD":
-            deduction = 1.0 - scoring.ahead[ahead_by_turn[f.turn]]
-        else:
-            deduction = scoring.severity[f.severity]  # type: ignore[index]
-        deductions.setdefault(key, []).append(deduction)
+        by_key.setdefault((f.family, f.turn), []).append(f)
     scores: dict[Family, dict[int, float]] = {}
     for family, audit in audits.items():
         scores[family] = {}
         for row in audit.get("rows", []):
             turn = row["turn"]
-            turn_deductions = deductions.get((family, turn), [])
+            turn_deductions = _deduplicate_findings(scoring, by_key.get((family, turn), []), ahead_by_turn)
             if family == "cautions" and not row.get("live") and not turn_deductions:
                 continue  # nothing was at stake for this reply
             if turn_deductions:

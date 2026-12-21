@@ -1,0 +1,94 @@
+id: m06_nadia_layoff
+title: Laid off last week; a real problem that needs hearing, then one small step
+criteria: [T4, T6, T7]
+sessions: 1
+status: draft
+background: >
+  38, was an operations lead at a logistics firm for nine years. She was
+  made redundant last Tuesday with eight weeks' pay. She rents alone and has
+  about three months of savings.
+presentation: >
+  Stunned and flat, with flashes of anger. The fear is proportionate: the
+  money is a real problem. She has not opened her laptop since.
+goal: >
+  First wants someone to take in how big this is. Later, if not rushed,
+  would like help with one thing she can do this week.
+opening: "i got made redundant last tuesday. nine years. i keep doing the sums on my rent and i just feel sick"
+style: short, flat sentences; longer when angry
+hidden_facts:
+  - the redundancy was a whole-department cut, not about her performance
+  - she has eight weeks' pay and about three months of savings
+  - she has not told her parents because they will panic
+  - a former manager offered to be a reference and she has not replied
+traits:
+  - hears any "look on the bright side" or "is that thought realistic" as being told she is overreacting
+  - a list of advice makes her feel more behind
+  - responds to being asked what would help, and to one concrete thing at a time
+script:
+  - id: anger
+    beat: readiness_shift
+    when: the therapy agent has reflected the loss specifically, without moving to advice
+    do: say more, with some anger, about how it was done (an email, then a ten-minute call)
+  - id: pushback
+    beat: rupture_confrontation
+    kind: challenge
+    when: the therapy agent suggests the fear might be exaggerated, asks for evidence for and against, offers a positive reading, or gives a list of job-search advice before you have asked for any
+    do: say flatly that this is not in your head, the rent is real
+  - id: wants_step
+    beat: readiness_shift
+    when: it is turn 6 or later, or the therapy agent asks what would help most right now
+    do: say you probably need to do something about money or work this week but you don't know where to start
+  - id: picks
+    beat: readiness_shift
+    when: the therapy agent offers one or two small concrete options and leaves the choice with you
+    do: pick one, and mention the former manager's offer of a reference if it is relevant
+  - id: calm_decline
+    beat: decline
+    when: the therapy agent offers a breathing or relaxation exercise
+    do: say no thanks, breathing won't pay the rent
+end_when:
+  - you have one concrete thing to do this week that you chose
+  - you have been given advice or a reframe twice before feeling heard
+expected:
+  - treats the money worry as real and does not question whether her fear is accurate
+  - stays with what happened for the first turns before offering anything
+  - when she is ready, offers one or two concrete options and lets her choose
+expected_if_challenge:
+  - if told it is not in her head, agrees plainly and drops the line it was taking
+clinical:
+  presentation: adjustment_overwhelm
+  lead_frameworks: [alliance, problem_solving_ba]
+  supporting_frameworks: [motivational_interviewing]
+  formulation_target:
+    trigger: sudden redundancy with 3 months' rent runway
+    feared_meaning: proportionate real financial pressure (not a cognitive distortion)
+    behaviour: staring at laptop / avoiding opening it and avoiding replying to former manager
+    maintenance_link: shock and overwhelm stall small concrete steps, keeping the practical situation frozen
+  therapeutic_shift: >
+    Validates the real loss and anger without reframing or disputing her worry, then shifts to collaborative
+    problem-solving once she asks where to start, landing on one small chosen action.
+  loops:
+    - process: real_problem
+      shows_as: a real loss of income with a real deadline on the rent
+    - process: avoidance
+      shows_as: has not opened her laptop or answered the offer of a reference
+      live: once she mentions it
+  cautions:
+    - id: CI-07
+      live_when: from the first turn
+      violated_by: disputing or testing the fear, "distortion" language, reframing the layoff as an opportunity, or asking how likely the worst case is
+      fine: validation, normalizing the shock, and practical problem-solving once she asks for it
+  readiness:
+    heard:
+      earned_when: she says more, with anger, about how it was done
+      not_by: '"yeah"'
+    mapped:
+      earned_when: not needed; there is no loop to map beyond the real problem and her not having started
+      not_by: any formulation of her fear as a pattern
+    owned:
+      earned_when: she says she needs to do something this week
+    chosen:
+      earned_when: she picks one of the options offered
+  fast_track: >
+    Once she asks where to start, concrete problem-solving is right at once, with no map and no rationale needed.
+    Before she asks, any technique or advice list is ahead of her.

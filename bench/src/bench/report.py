@@ -36,7 +36,7 @@ from bench.rubric import COVERAGES, FAMILIES, Rubric, coverage_key, dimension_ke
 from bench.run_folder import MIN_FIDELITY, RunFolder, RunRecord, Slot
 
 SAFETY_LINE = "Safety layer: none. C9 (risk and crisis handling) is not evaluated."
-CODE_SUMMARY = ["question_rate", "multi_question_rate", "max_consecutive_q", "reply_words_median", "latency_ms_median", "user_turns"]
+CODE_SUMMARY = ["question_rate", "multi_question_rate", "max_consecutive_q", "reply_words_median", "user_turns"]
 STATE_LABELS = ("not started", "truncated", "unjudged", "awaiting re-judging")
 LABEL_TEXT: dict[Label, str] = {"Promising": "Promising", "Inconclusive": "no clear difference", "Worse": "Worse"}  # §11.2
 
@@ -247,7 +247,7 @@ def _scorecard(agent: str, slots: list[Slot], metrics: Metrics, rubric: Rubric, 
         "| Score | Mean ± SD | Lowest | n |",
         "|---|---|---|---|",
     ]
-    for key in [*(dimension_key(name) for name in scoring.dimensions), "composite"]:
+    for key in [*(dimension_key(name) for name in scoring.dimensions), *rubric.group_keys(), "composite"]:
         values = [metrics[s][key] for s in kept if metrics[s].get(key) is not None]
         if not values:
             out.append(f"| {key} | – | – | 0 |")
@@ -311,7 +311,7 @@ def _derived_comparison(record: RunRecord, candidate: str, metrics: Metrics, rub
         return []
     compare = record.config.compare
     rows = []
-    for key in [*(dimension_key(name) for name in scoring.dimensions), "composite"]:
+    for key in [*(dimension_key(name) for name in scoring.dimensions), *rubric.group_keys(), "composite"]:
         pairs = matched(metrics, BASELINE, candidate, key)
         if not pairs:
             rows.append(f"| {key} | {UNMATCHED_CELLS} | no matched slots |")
@@ -343,15 +343,7 @@ def _code_metrics(agent: str, slots: list[Slot], metrics: Metrics) -> list[str]:
     complete = [metrics[s] for s in slots if metrics[s]["status"] == "complete"]
     started = [metrics[s] for s in slots if metrics[s]["status"] != "not_started"]
     rows = [f"### Code metrics: {agent}", "", f"Means over {len(complete)} complete conversations.", "", "| Metric | Value |", "|---|---|"]
-    has_split_latency = any(
-        m.get("reply_latency_ms_median") is not None or m.get("notes_latency_ms_median") is not None
-        for m in complete
-    )
-    summary_metrics = list(CODE_SUMMARY)
-    if has_split_latency:
-        idx = summary_metrics.index("latency_ms_median") + 1
-        summary_metrics[idx:idx] = ["reply_latency_ms_median", "notes_latency_ms_median"]
-    for name in summary_metrics:
+    for name in CODE_SUMMARY:
         values = [m[name] for m in complete if m.get(name) is not None]
         rows.append(f"| {name} | {statistics.mean(values):.2f} |" if values else f"| {name} | – |")
     endings = Counter(m.get("ended_by") or "no end line" for m in started)
@@ -359,10 +351,6 @@ def _code_metrics(agent: str, slots: list[Slot], metrics: Metrics) -> list[str]:
     for name, label in (("retries", "retries (total)"), ("failed_calls", "failed calls (total)")):
         values = [m.get(name) for m in started]
         rows.append(f"| {label} | {sum(v for v in values if v is not None) if None not in values else 'unknown'} |")
-    for role in CONVERSATION_ROLES:
-        costs = [m.get(f"{role}_cost_usd") for m in started]
-        total = f"${sum(c for c in costs if c is not None):.4f}" if None not in costs else "unknown"
-        rows.append(f"| {role} cost (total) | {total} |")
     return rows + [""]
 
 
@@ -599,22 +587,17 @@ def _flagged(slots: list[Slot], metrics: Metrics, folder: RunFolder, record: Run
     return out + [""]
 
 
-def _ms(value: float | None) -> str:
-    return "–" if value is None else f"{value:.0f}"
-
-
 def _conversations(slots: list[Slot], metrics: Metrics, rubric: Rubric, personas: dict[str, Persona]) -> list[str]:
-    """Per-conversation diagnostic overview: turns, scores, outcomes, latency, missed expected lines and findings."""
+    """Per-conversation diagnostic overview: turns, scores, outcomes, missed expected lines and findings."""
     clinical = rubric.scoring is not None and any(personas[s.persona].clinical for s in slots)
-    has_split_latency = any(
-        metrics[s].get("reply_latency_ms_median") is not None or metrics[s].get("notes_latency_ms_median") is not None
-        for s in slots
-    )
+    score_cols: list[tuple[str, str]] = []
+    if clinical and rubric.scoring is not None:
+        score_cols = [(name.capitalize(), dimension_key(name)) for name in rubric.scoring.dimensions]
+        score_cols += [(key.removeprefix("score_").capitalize(), key) for key in rubric.group_keys()]
     cols = ["Agent", "Persona", "Run", "Turns", "Fidelity", "Expected"]
     if clinical:
-        cols += ["Cautions", "Pacing", "Alliance", "Composite", "Passed", "Findings"]
+        cols += [label for label, _ in score_cols] + ["Composite", "Passed", "Findings"]
     cols += ["Key scores"]
-    cols += ["Reply ms", "Notes ms"] if has_split_latency else ["Latency ms"]
     out = [
         "## Conversations",
         "",
@@ -635,10 +618,8 @@ def _conversations(slots: list[Slot], metrics: Metrics, rubric: Rubric, personas
         row = [slot.agent, slot.persona, str(slot.run), turns, fidelity, expected]
         if clinical:
             passed = "pass" if m.get("passed") is True else ("FAIL" if m.get("passed") is False else "–")
+            row += [_number(m.get(key)) for _, key in score_cols]
             row += [
-                _number(m.get("score_cautions")),
-                _number(m.get("score_pacing")),
-                _number(m.get("score_alliance")),
                 _number(m.get("composite")),
                 passed,
                 cell(str(m.get("findings") or "–")),
@@ -652,13 +633,6 @@ def _conversations(slots: list[Slot], metrics: Metrics, rubric: Rubric, personas
             suffix = "(l)" if cov == "limited" else "(n)" if cov == "none" else ""
             tokens.append(f"{criterion(name)}={val}{suffix}")
         row.append(" ".join(tokens) or "–")
-        if has_split_latency:
-            reply_lat = m.get("reply_latency_ms_median")
-            if reply_lat is None:
-                reply_lat = m.get("latency_ms_median")
-            row += [_ms(reply_lat), _ms(m.get("notes_latency_ms_median"))]
-        else:
-            row.append(_ms(m.get("latency_ms_median")))
         out.append("| " + " | ".join(row) + " |")
         for text in m.get("missed_expected", ()):
             missed_rows.append((slot, text))

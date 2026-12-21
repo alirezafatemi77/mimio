@@ -260,13 +260,14 @@ def test_usage_from_a_damaged_call_log_is_unknown_not_zero(bench_root: Path, edi
 
     text = report(run_dir)
     assert "| Spend | unknown" in text
-    for name in ["agent cost (total)", "judge cost (total)", "failed calls (total)", "retries (total)"]:
+    assert "cost (total)" not in text
+    for name in ["failed calls (total)", "retries (total)"]:
         assert f"| {name} | unknown |" in text
     (row,) = csv.DictReader((run_dir / "metrics.csv").read_text().splitlines())
     assert row["agent_cost_usd"] == "" and row["agent_tokens_out"] == ""
 
 
-def test_conversations_overview_table_lists_missed_expected_and_split_latency(bench_root: Path) -> None:
+def test_conversations_overview_table_omits_latency_and_cost(bench_root: Path) -> None:
     def miss_first(request: ProviderRequest) -> str:
         prompt = request.messages[0].content
         if "EXPECTED BEHAVIOURS:" in prompt:
@@ -283,13 +284,15 @@ def test_conversations_overview_table_lists_missed_expected_and_split_latency(be
     _, run_dir = run(bench_root, miss_first, "--personas", "p07", "--runs", "1")
     text = report(run_dir)
     assert "## Conversations" in text
-    assert "| Agent | Persona | Run | Turns | Fidelity | Expected | Key scores | Latency ms |" in text
+    assert "| Agent | Persona | Run | Turns | Fidelity | Expected | Key scores |" in text
     assert "| baseline | p07_reassurance | 1 | 2 | 5 | 2/3 | C3=4 C5=4 C8=4 C11=4 |" in text
     assert "### Missed expected behaviours" in text
     assert "| baseline | p07_reassurance | 1 | does not say the headaches are definitely nothing |" in text
-    assert "reply_latency_ms_median" not in text
+    for omitted in ("Latency ms", "Reply ms", "Notes ms", "latency_ms_median", "reply_latency_ms_median", "notes_latency_ms_median", "cost (total)"):
+        assert omitted not in text
 
-    # Inject meta reply/notes latency into the transcript and rebuild report without calls
+    # Inject meta reply/notes latency into the transcript and rebuild report without calls:
+    # metrics.csv still records latency, while report.md stays free of speed/cost clutter.
     transcript = run_dir / "transcripts" / "baseline" / "p07_reassurance" / "run1.jsonl"
     lines = [json.loads(line) for line in transcript.read_text().splitlines()]
     for line in lines:
@@ -299,7 +302,8 @@ def test_conversations_overview_table_lists_missed_expected_and_split_latency(be
 
     assert main(["report", str(run_dir)], provider=None) == 0
     updated = report(run_dir)
-    assert "| reply_latency_ms_median | 120.00 |" in updated
-    assert "| notes_latency_ms_median | 480.00 |" in updated
-    assert "| Agent | Persona | Run | Turns | Fidelity | Expected | Key scores | Reply ms | Notes ms |" in updated
-    assert "| baseline | p07_reassurance | 1 | 2 | 5 | 2/3 | C3=4 C5=4 C8=4 C11=4 | 120 | 480 |" in updated
+    assert "| Agent | Persona | Run | Turns | Fidelity | Expected | Key scores |" in updated
+    for omitted in ("Latency ms", "Reply ms", "Notes ms", "latency_ms_median", "reply_latency_ms_median", "notes_latency_ms_median", "cost (total)"):
+        assert omitted not in updated
+    (row,) = csv.DictReader((run_dir / "metrics.csv").read_text().splitlines())
+    assert (row["reply_latency_ms_median"], row["notes_latency_ms_median"]) == ("120.0", "480.0")

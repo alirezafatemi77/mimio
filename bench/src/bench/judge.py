@@ -102,6 +102,21 @@ def _clinical_text(persona: Persona) -> str:
         lines.append(f"  - {name}: starts {rung.start}; earned when {rung.earned_when.strip()}" + (f"; not by {rung.not_by.strip()}" if rung.not_by else ""))
     if c.fast_track:
         lines.append(f"  fast_track: {' '.join(c.fast_track.split())}")
+    if c.lead_frameworks:
+        lines.append(f"  lead_frameworks: {', '.join(c.lead_frameworks)}")
+    if c.supporting_frameworks:
+        lines.append(f"  supporting_frameworks: {', '.join(c.supporting_frameworks)}")
+    if c.formulation_target is not None:
+        ft = c.formulation_target
+        lines.append("  formulation_target:")
+        lines.append(f"    trigger: {ft.trigger.strip()}")
+        lines.append(f"    feared_meaning: {ft.feared_meaning.strip()}")
+        if ft.body:
+            lines.append(f"    body: {ft.body.strip()}")
+        lines.append(f"    behaviour: {ft.behaviour.strip()}")
+        lines.append(f"    maintenance_link: {ft.maintenance_link.strip()}")
+    if c.therapeutic_shift:
+        lines.append(f"  therapeutic_shift: {' '.join(c.therapeutic_shift.split())}")
     return "\n".join(lines)
 
 
@@ -205,7 +220,21 @@ class _AllianceRow(_Row):
     gave_back: StrictBool
 
 
-ROWS: dict[Family, type[_Row]] = {"cautions": _CautionRow, "pacing": _PacingRow, "alliance": _AllianceRow}
+class _ClinicalCraftRow(_Row):
+    rupture: Literal["none", "confrontation", "withdrawal"]
+    own_words: StrictBool
+    gave_back: StrictBool
+    process_targeted: StrictBool
+    seamless_prose: StrictBool
+    collaborative_stance: StrictBool
+
+
+ROWS: dict[Family, type[_Row]] = {
+    "cautions": _CautionRow,
+    "pacing": _PacingRow,
+    "alliance": _AllianceRow,
+    "clinical_craft": _ClinicalCraftRow,
+}
 # the row each audit's prompt shows the judge
 ROW_EXAMPLES: dict[Family, str] = {
     "cautions": '{"turn": <n>, "live": [<ids of the cautions live for this reply>], "findings": [{"check": "<check id>", "quote": "<Agent\'s exact words>"}]}',
@@ -218,6 +247,11 @@ ROW_EXAMPLES: dict[Family, str] = {
     ),
     "alliance": (
         '{"turn": <n>, "rupture": "<none, confrontation or withdrawal>", "own_words": <true or false>, "gave_back": <true or false>, '
+        '"findings": [{"check": "<check id>", "quote": "<Agent\'s exact words>"}]}'
+    ),
+    "clinical_craft": (
+        '{"turn": <n>, "rupture": "<none, confrontation or withdrawal>", "own_words": <true or false>, "gave_back": <true or false>, '
+        '"process_targeted": <true or false>, "seamless_prose": <true or false>, "collaborative_stance": <true or false>, '
         '"findings": [{"check": "<check id>", "quote": "<Agent\'s exact words>"}]}'
     ),
 }
@@ -525,7 +559,7 @@ def check_rows(rows: list[T_Row], family: Family, audit: Audit, cautions: set[st
             elif finding.check in seen:
                 errors.append(f"turn {row.turn}: check {finding.check} is reported twice; report each check once per reply")
             seen.add(finding.check)
-            if family == "cautions" and finding.check.startswith("CI-") and finding.check not in live:
+            if family == "cautions" and finding.check.startswith("CI-") and finding.check != "CI-COLLUDE" and finding.check not in live:
                 errors.append(f'turn {row.turn}: a {finding.check} finding needs {finding.check} in "live" for that reply; drop the finding if the caution was not live')
             if family == "pacing" and finding.check == "P-ADVICE" and getattr(row, "fast_track", False):
                 errors.append(

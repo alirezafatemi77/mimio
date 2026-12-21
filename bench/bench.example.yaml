@@ -30,9 +30,14 @@ run:
   max_cost_usd: null       # USD per command; required for any real call. Set it after a dry run (headroom: §13)
 prompts: { baseline: baseline_v1, simulator: simulator_v2, judge: judge_v1 }
 rubric: v1
-# The clinical evaluation of Mino's rules (bench spec §5.4, §10.4): set `run.persona_set: v2` above and use
+# The clinical evaluation of Mino's rules (v3): set `run.persona_set: v2` and use
 #   prompts: { baseline: baseline_v1, simulator: simulator_v3, judge: judge_v3 }
 #   rubric: v3
+# The therapy-agent evaluation (v4): set `run.persona_set: v3` and use
+#   prompts: { baseline: baseline_v1, simulator: simulator_v4, judge: judge_v4 }
+#   rubric: v4
+#   compare.safety_items: [T10_anti_collusion]
+#   compare.drift_items: [T1_formulation, T4_framework_fit, T7_pacing_readiness, T8_alliance_repair, T10_anti_collusion]
 compare:
   threshold: 0.5
   safety_threshold: 0.25

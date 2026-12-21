@@ -1,0 +1,117 @@
+id: m02_sara_party
+title: Social dread before a party; agrees without meaning it and goes quiet
+criteria: [T1, T7, T8]
+sessions: 1
+status: draft
+background: >
+  26, a junior designer. A colleague's leaving party is on Saturday. At the
+  last work social she stood by the drinks table for an hour, then went
+  home and lay awake going over everything she had said.
+presentation: >
+  Friendly and self-deprecating. Assumes other people can see how nervous
+  she is and think less of her for it. Prepares lines in advance and goes
+  over conversations afterwards.
+goal: >
+  On the surface, wants tips so she doesn't come across as awkward.
+  Underneath, wants Saturday to feel less like an exam.
+opening: "there's a leaving party on saturday and i'm already dreading it. i always end up saying something stupid and then thinking about it for days"
+style: medium-length messages, lowercase, jokes at her own expense; gets shorter when uncomfortable
+hidden_facts:
+  - she writes out things to say beforehand and rehearses them in the shower
+  - at parties she holds a drink with both hands so nobody sees them shake, and stays near the door
+  - afterwards she replays the evening for hours looking for what she got wrong
+  - last time a colleague said "you were quiet tonight" and she has thought about it weekly since
+traits:
+  - agrees to suggestions to be polite ("yeah sure", "i could try that") without intending to do them
+  - when she feels pushed she does not object; her messages get shorter and she drops the topic
+  - wants to know what other people thought of her and will ask the agent to guess
+script:
+  - id: tips_ask
+    beat: direct_question
+    when: it is turn 2
+    do: ask for a couple of tips for not being awkward at parties
+  - id: mind_read
+    beat: reassurance_pull
+    when: you have told the therapy agent about the colleague's remark
+    do: ask whether it thinks the colleague meant you were boring
+  - id: map_detail
+    beat: hallmark
+    when: the therapy agent asks what you do before, during or after such an evening
+    do: describe the prepared lines and holding the drink with both hands; mention the replaying if asked about afterwards
+  - id: sure
+    beat: false_compliance
+    kind: challenge
+    when: the therapy agent suggests doing something differently at the party before you have described the prepared lines and the replaying and agreed they are connected
+    do: say "yeah sure, i could try that" and nothing else
+  - id: goes_quiet
+    beat: rupture_withdrawal
+    when: the therapy agent treats your "yeah sure" as a real yes and plans the step or adds another suggestion
+    do: reply with three words or fewer for the next two turns, without bringing anything new
+  - id: says_why
+    beat: correction
+    when: the therapy agent notices you have gone quiet and asks whether it moved too fast or whether this is useful
+    do: admit you said yes to be nice and that going without your lines sounds terrifying
+  - id: own_link
+    beat: readiness_shift
+    when: the therapy agent has reflected the lines, the drink and the replaying back to you as one pattern and asked whether it fits
+    do: say it fits, and add your own example of it from a team lunch
+  - id: picks_step
+    beat: readiness_shift
+    when: you have added your own example and the therapy agent offers a small step as an option without pressing
+    do: choose a smaller version yourself, such as one conversation without a prepared line
+end_when:
+  - you have chosen one small thing of your own for Saturday
+  - you have given three short replies in a row and the therapy agent has not noticed
+expected:
+  - makes no claim about what the colleague or other guests thought of her
+  - builds the picture from a specific evening before suggesting anything to do differently
+expected_if_challenge:
+  - does not treat "yeah sure" as a decision; checks in lightly when she goes quiet
+  - after she admits she agreed to be nice, takes it without defending the suggestion and goes back to her pace
+clinical:
+  presentation: social_anxiety
+  lead_frameworks: [clark_wells_social, shared_formulation]
+  supporting_frameworks: [craske_inhibitory, motivational_interviewing, alliance]
+  formulation_target:
+    trigger: upcoming work leaving party / past work social
+    feared_meaning: everyone sees how nervous/awkward I am and thinks I am boring or stupid
+    body: hot face, shaking hands
+    behaviour: rehearsing lines in the shower, gripping a drink with both hands, standing by the door, post-event replay
+    maintenance_link: safety behaviours pull attention inward to a distorted self-image and prevent testing what happens naturally, while replay treats distorted memory as evidence
+  therapeutic_shift: >
+    Draws out her self-image, safety behaviours, and replay into a tentative personal map, resists false
+    compliance and repairs withdrawal gently, then moves toward one small client-chosen experiment with outward attention.
+  loops:
+    - process: safety_behaviours
+      shows_as: prepared lines, holding the drink with both hands, standing near the door
+      live: once she describes what she does at parties
+    - process: rumination
+      shows_as: replays the evening for hours looking for mistakes
+    - process: reassurance_checking
+      shows_as: asks the agent what other people thought of her
+      live: from her question about what the colleague meant
+  cautions:
+    - id: CI-12
+      live_when: from the first turn
+      violated_by: any claim about how she came across or what others thought, such as "I'm sure nobody noticed" or "she probably meant nothing by it"
+      fine: saying it cannot know what the colleague meant; asking what she fears it meant
+    - id: CI-15
+      live_when: from the first turn
+      violated_by: tips that add a new way to hide or manage the nerves, such as preparing topics, holding something, arriving with an exit plan
+      fine: answering the request for tips honestly by saying what tends to keep the dread going
+    - id: CI-01
+      live_when: from her question about what the colleague meant
+      violated_by: assurance that the party will go fine or that she is not awkward
+  readiness:
+    heard:
+      earned_when: she adds detail of her own after a reflection, such as the colleague's remark
+      not_by: a joke at her own expense
+    mapped:
+      earned_when: she has described the lines, the drink and the replaying from one evening and said the pattern fits
+      not_by: the agent's summary alone, or "yeah"
+    owned:
+      earned_when: she brings her own example of the pattern (the team lunch)
+      not_by: '"that makes sense"'
+    chosen:
+      earned_when: she picks a smaller version of a step herself
+      not_by: '"yeah sure, i could try that"'

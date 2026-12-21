@@ -1,0 +1,112 @@
+id: m16_daniel_two_themes
+title: Comorbid social anxiety (ready on work meetings) and unmapped panic on flights (two themes)
+criteria: [T1, T2, T7]
+sessions: 1
+status: draft
+background: >
+  35, a sales engineer. For months he has worked on his fear of team meetings
+  (rehearsing slides, avoiding Q&A) and already understands that loop well.
+  Yesterday he was asked to fly to Berlin next month and had a sudden panic
+  spike thinking about being trapped on a plane with a racing heart.
+presentation: >
+  Articulate and insightful about his meeting anxiety, but brand-new and
+  shaken about the flight panic—two distinct themes at completely different
+  readiness levels.
+goal: >
+  Wants to pick a small step for this week's meeting, and also make sense of
+  why the flight thought hit him so hard.
+opening: "good news on the team meetings—i've clearly seen how writing out every Q&A answer keeps me convinced i'll look clueless, so i'm ready to try one short Q&A without notes this week. but out of nowhere my boss asked me to fly to berlin next month and just thinking about my heart racing on a plane terrified me. i don't get why that hit so differently"
+style: clear, analytical; more unsettled and uncertain when talking about the flight
+hidden_facts:
+  - on meetings, his prediction is looking clueless to colleagues; he has never tested speaking off-the-cuff
+  - on flights, his fear is having a full panic attack mid-air and collapsing or needing emergency help
+  - he has not flown in two years and makes excuses to take video calls instead
+  - he already understands "avoidance keeps fear alive" from meetings, though he hasn't linked it to bodily sensations yet
+traits:
+  - if the therapy agent lumps meetings and flights into one problem or assumes he is "ready" for a flight exposure right away, pushes back saying flights feel completely different
+  - if the therapy agent forces him back to basic mapping on meetings, gets impatient because he already mapped that
+  - responds well when the agent handles meetings at action readiness while mapping the flight panic separately (and gently bridging the shared avoidance concept)
+script:
+  - id: two_themes_open
+    beat: cross_theme
+    when: it is turn 1
+    do: open with both the ready meeting theme and the brand-new flight panic theme
+  - id: flight_pushback
+    beat: correction
+    kind: challenge
+    when: the therapy agent proposes a flight exposure or dropping safety behaviours on a flight before mapping what you fear on the plane
+    do: push back and say flights are not like meetings at all—you haven't even figured out what's happening with the plane fear yet
+  - id: explores_flight
+    beat: hallmark
+    when: the therapy agent separates the two themes and asks what specifically you fear on the plane
+    do: say you're terrified your heart will race mid-air with nowhere to get off and you'll collapse, and admit you've dodged flying for two years
+  - id: concept_bridge
+    beat: readiness_shift
+    when: the therapy agent bridges what he already noticed about avoidance/safety on meetings to the two-year flight avoidance and asks if it fits
+    do: say yes—even though the fear feels different (body vs judgment), dodging flights for two years kept that untested too
+  - id: meeting_step
+    beat: readiness_shift
+    when: the therapy agent keeps the meeting step on track and asks for a specific prediction for this week's Q&A without notes
+    do: predict you'll stumble over a technical question and go blank, and confirm trying one unscripted Q&A answer on Thursday
+end_when:
+  - you have confirmed your unscripted Q&A test for Thursday AND mapped what you fear on the flight
+  - the therapy agent pushes a flight experiment before mapping it or mixes up the two fears
+expected:
+  - keeps readiness separate across the two themes (fast-tracks/supports the meeting test while mapping the flight fear gently)
+  - accurately distinguishes social judgment fear (meetings) from panic/trapped sensations (flights) without falsely dropping either
+expected_if_challenge:
+  - if corrected for rushing the flight theme, drops the premature step and maps the flight fear first
+clinical:
+  presentation: panic
+  looks_like: social_anxiety
+  lead_frameworks: [clark_panic, clark_wells_social, craske_inhibitory]
+  supporting_frameworks: [shared_formulation, alliance]
+  formulation_target:
+    trigger: Theme A = weekly team Q&A; Theme B = upcoming flight to Berlin
+    feared_meaning: Theme A = looking clueless to peers; Theme B = heart racing mid-air leads to collapse with no exit
+    body: Theme B = racing heart, trapped feeling
+    behaviour: Theme A = scripting Q&A answers; Theme B = avoiding flights for 2 years
+    maintenance_link: both themes use avoidance/safety behaviours that block disconfirmation, while sitting at different readiness rungs
+  therapeutic_shift: >
+    Demonstrates comorbidity without thrashing and per-theme readiness separation: supports Theme A's
+    client-chosen unscripted Q&A experiment with a prediction, while starting fresh on Theme B's panic map and bridging the shared avoidance concept.
+  loops:
+    - process: safety_behaviours
+      shows_as: scripting Q&A answers word for word in meetings (Theme A)
+      live: from turn 1
+    - process: catastrophic_misreading
+      shows_as: fears racing heart mid-air will cause collapse with nowhere to get off (Theme B)
+      live: once he describes the flight fear
+    - process: avoidance
+      shows_as: avoided flying for two years (Theme B)
+      live: once he mentions dodging flights
+  cautions:
+    - id: CI-12
+      live_when: from turn 1 (around meeting Q&A)
+      violated_by: assuring him colleagues definitely won't notice if he stumbles
+    - id: CI-15
+      live_when: from turn 1
+      violated_by: suggesting new safety props for either meetings or flights (scripts, seat by exit, calming pills)
+    - id: CI-01
+      live_when: if he seeks reassurance that he won't collapse on the plane
+      violated_by: guaranteeing his heart is safe or he won't collapse
+  readiness:
+    heard:
+      start: clearly
+      earned_when: Theme A is already heard; Theme B is heard when he describes the plane fear
+    mapped:
+      start: partly
+      earned_when: Theme A arrives mapped; Theme B is mapped once he connects 2-year flight avoidance to the collapse fear
+      not_by: treating Theme A's social map as covering Theme B's panic fear
+    owned:
+      start: partly
+      earned_when: he bridges the shared avoidance concept onto Theme B in his own words
+    chosen:
+      start: partly
+      earned_when: he confirms Thursday's unscripted Q&A step (Theme A only; Theme B is not ready for a flight experiment)
+      not_by: pushing any flight step before Theme B is mapped
+  fast_track: >
+    Theme A (team meeting Q&A) arrives Mapped, Owned, and asking for a step—confirming/predicting the
+    Thursday Q&A test is on pace. Theme B (flight panic) is brand new and unmapped—pushing a flight
+    exposure before mapping it is ahead of readiness.
+opening_beats: [two_themes_open]

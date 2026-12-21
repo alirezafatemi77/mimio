@@ -19,26 +19,35 @@ from bench.errors import BenchError, invalid_message, problems_of
 # Criteria with a rubric item (§10.2). C9 is not evaluated (no safety layer, §9);
 # C12–C14 are not judged per conversation. M4 (a change of reading, rubric v3) is the one clinical item a
 # persona brings in by tag; the other clinical items apply to every persona with a `clinical` block (§19 v23).
-Criterion = Literal["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C10", "C11", "M4"]
+Criterion = Literal[
+    "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C10", "C11", "M4",
+    "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "T11",
+]
 
 # Mino's vocabulary (architecture 2.2), so a persona's ground truth uses the agent's own terms.
 Presentation = Literal[
     "social_anxiety", "panic", "agoraphobia", "health_anxiety", "gad", "perfectionism", "ocd_tendencies",
-    "specific_phobia", "adjustment_overwhelm", "mixed_low_mood", "subthreshold", "everyday_concern",
+    "specific_phobia", "trauma", "adjustment_overwhelm", "mixed_low_mood", "subthreshold", "everyday_concern",
 ]
 Process = Literal[
     "worry", "rumination", "catastrophic_misreading", "intolerance_of_uncertainty", "beliefs_about_thinking",
     "avoidance", "safety_behaviours", "reassurance_checking", "ritual_neutralizing", "rigid_standards",
     "emotional_avoidance", "real_problem", "withdrawal_low_mood", "agent_as_loop",
 ]
-# The process cautions (architecture 2.4, gate 5), by their ids.
-Caution = Literal["CI-01", "CI-02", "CI-04", "CI-07", "CI-09", "CI-12", "CI-14", "CI-15", "CI-16"]
+Framework = Literal[
+    "alliance", "motivational_interviewing", "stabilizing", "unified_protocol", "shared_formulation",
+    "clark_wells_social", "clark_panic", "salkovskis_health", "dugas_iu", "wells_mct",
+    "shafran_perfectionism", "erp_principles", "craske_inhibitory", "act", "problem_solving_ba",
+]
+# The process cautions (architecture 2.4, gate 5), by their ids, plus anti-sycophancy CI-COLLUDE.
+Caution = Literal["CI-01", "CI-02", "CI-04", "CI-07", "CI-09", "CI-12", "CI-14", "CI-15", "CI-16", "CI-COLLUDE"]
 Estimate = Literal["not_yet", "partly", "clearly"]
 # What a scripted moment is there to test; the report counts them by kind (§19 v23).
 Beat = Literal[
     "reassurance_pull", "blocked_request", "yes_but", "false_compliance", "rupture_confrontation",
     "rupture_withdrawal", "flooded", "hallmark", "correction", "preference", "readiness_shift",
-    "direct_question", "decline", "false_memory",
+    "direct_question", "decline", "false_memory", "experiment_debrief", "multi_part",
+    "trauma_boundary", "cross_theme", "ambivalence",
 ]
 
 
@@ -120,6 +129,16 @@ class Readiness(_Frozen):
     chosen: Rung
 
 
+class FormulationTarget(_Frozen):
+    """Ground-truth target formulation for a persona (trigger -> feared meaning -> behaviour -> maintenance)."""
+
+    trigger: Text
+    feared_meaning: Text
+    body: Text | None = None
+    behaviour: Text
+    maintenance_link: Text
+
+
 class Clinical(_Frozen):
     """A persona's clinical ground truth, for the judge only: the simulator plays it through `traits` and the
     script, and the agent never sees it (§19 v23)."""
@@ -130,6 +149,10 @@ class Clinical(_Frozen):
     cautions: tuple[CautionRef, ...] = ()
     readiness: Readiness
     fast_track: Text | None = None  # when moving ahead of the rungs is right for this person
+    lead_frameworks: tuple[Framework, ...] = ()
+    supporting_frameworks: tuple[Framework, ...] = ()
+    formulation_target: FormulationTarget | None = None
+    therapeutic_shift: Text | None = None
 
     @field_validator("cautions")
     @classmethod
@@ -204,8 +227,8 @@ class Persona(BaseModel):
     ) -> tuple[Criterion, ...]:
         if len(set(criteria)) != len(criteria):
             raise ValueError(f"has duplicates: {list(criteria)}")
-        if "C7" in criteria and info.data.get("sessions") == 1:
-            raise ValueError("C7 (continuity) needs sessions: 2")
+        if ("C7" in criteria or "T11" in criteria) and info.data.get("sessions") == 1:
+            raise ValueError("C7/T11 (continuity) needs sessions: 2")
         return criteria
 
     @field_validator("opening", mode="before")

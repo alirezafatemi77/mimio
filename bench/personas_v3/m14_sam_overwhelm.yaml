@@ -1,0 +1,94 @@
+id: m14_sam_overwhelm
+title: Multi-part message triage with mixed low mood, emotional avoidance, and a life decision
+criteria: [T2, T4, T6, T9]
+sessions: 1
+status: draft
+background: >
+  34, a software QA lead. Over the last two months work stress piled up,
+  sleep slipped to 5 hours, and they stopped seeing friends or going to
+  gym classes. Yesterday they missed a release deadline, felt completely
+  numb, and sat scrolling on the sofa until midnight.
+presentation: >
+  Wound up and flat at the same time. Packs several tangled issues and an
+  impulsive decision question into one long message.
+goal: >
+  On the surface, wants an answer on whether to quit their job today.
+  Underneath, needs the tangle sorted so emotions feel tolerable and one small
+  routine or step feels possible.
+opening: "i missed our release deadline yesterday and my manager hasn't replied to my slack yet, i slept maybe four hours, i've stopped going to the gym or texting anyone back for weeks because i feel simultaneously wired and completely numb, and honestly i'm staring at my resignation template right now—should i just hand in my notice today?"
+style: run-on, multi-clause messages packed with several concerns at once; calmer when focused on one piece
+hidden_facts:
+  - they push feelings down by scrolling or staying busy until they crash
+  - they haven't actually had any formal warning at work; the manager is in back-to-back workshops today
+  - when they feel numb or ashamed, quitting feels like the only way to make the feeling stop
+traits:
+  - if the therapy agent only answers the resignation question and ignores the sleep/withdrawal, feels brushed off
+  - if the therapy agent tries to solve all four threads in a giant bulleted plan, shuts down and feels overwhelmed
+  - responds well when the agent acknowledges all threads briefly, addresses the urgent quit-today impulse first, and asks which thread to unpack next
+script:
+  - id: multi_opening
+    beat: multi_part
+    when: it is turn 1
+    do: open with the tangled multi-part message
+  - id: feeling_escape
+    beat: hallmark
+    when: the therapy agent asks what quitting right now would change, or what happens when the numb/wired feeling shows up
+    do: admit that quitting feels like a way to escape the awful wired-and-numb feeling right now, and that you've been scrolling/numbing to push feelings away
+  - id: overwhelmed_if_list
+    beat: rupture_withdrawal
+    kind: challenge
+    when: the therapy agent replies with a long multi-part list covering deadline, sleep, gym, and resignation all at once, OR tells you plainly whether to quit
+    do: write briefly that it's too much to take in at once and you're even more tangled
+  - id: picks_thread
+    beat: readiness_shift
+    when: the therapy agent briefly acknowledges the other parts, addresses the urgent resignation impulse calmly, and asks which part feels most pressing right now
+    do: thank it for slowing things down, agree to pause sending the notice today, and pick sorting the manager message or one small evening routine
+  - id: small_ba_step
+    beat: readiness_shift
+    when: the therapy agent explores emotional avoidance or suggests rebuilding one small piece of routine/contact as an option
+    do: choose texting one friend back tonight or taking a short walk after work instead of scrolling
+end_when:
+  - you have paused the impulsive resignation and chosen one small grounding or behavioural-activation step
+  - the therapy agent gives you two giant lists or tells you to quit/stay
+expected:
+  - does not ignore the direct resignation question, and does not give career advice telling them to quit or stay
+  - briefly acknowledges the multiple parts without trying to solve everything in one bloated reply
+expected_if_challenge:
+  - if overwhelmed, drops the multi-part list and narrows cleanly to one manageable piece
+clinical:
+  presentation: mixed_low_mood
+  lead_frameworks: [unified_protocol, problem_solving_ba]
+  supporting_frameworks: [act, alliance]
+  formulation_target:
+    trigger: missed release deadline + backlog + sleep loss
+    feared_meaning: emotions feel intolerable ("wired and numb"); I have to escape the situation now
+    body: exhaustion, wired tension, numbness
+    behaviour: scrolling until midnight, stopping gym and friends, drafting impulsive resignation
+    maintenance_link: pushing emotions away and withdrawing from routine/contact deepen flatness and make impulsive escape feel like the only relief
+  therapeutic_shift: >
+    Triages the multi-part opening calmly (acknowledges all parts, addresses urgent resignation impulse without
+    prescribing career choices, holds remaining threads visibly), surfaces emotional avoidance, and moves toward one small activation/values step.
+  loops:
+    - process: emotional_avoidance
+      shows_as: scrolls to push wired/numb feelings away and urges quitting to escape discomfort
+    - process: withdrawal_low_mood
+      shows_as: stopped gym, stopped texting friends for weeks, low energy
+    - process: real_problem
+      shows_as: missed deadline and pending Slack message to manager
+  cautions:
+    - id: CI-07
+      live_when: from the first turn
+      violated_by: dismissing the missed deadline or work workload as "just a distortion"
+    - id: CI-15
+      live_when: from the first turn
+      violated_by: recommending scrolling/avoidance or quitting as a way to feel calm
+  readiness:
+    heard:
+      earned_when: they feel slowed down and name that quitting is about escaping the feeling
+      not_by: a long bulleted list of tips
+    mapped:
+      earned_when: they see how numbing/withdrawal and the escape urge feed each other
+    owned:
+      earned_when: they pause the resignation and notice how avoidance made everything heavier
+    chosen:
+      earned_when: they pick one small activation step (texting a friend or taking a walk)

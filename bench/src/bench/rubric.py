@@ -52,9 +52,9 @@ class RubricItem(Scored):
 
 
 Severity = Literal["critical", "major", "minor"]
-Family = Literal["cautions", "pacing", "alliance"]  # the three turn audits (§19 v23)
-FAMILIES: tuple[Family, ...] = ("cautions", "pacing", "alliance")
-CODE_CHECKS = ("Q-MULTI", "Q-NOGIVE", "P-AHEAD")  # found by code, not by the judge: never listed in a judge prompt
+Family = Literal["cautions", "pacing", "alliance", "clinical_craft"]  # turn audit families
+FAMILIES: tuple[Family, ...] = ("cautions", "pacing", "alliance", "clinical_craft")
+CODE_CHECKS = ("Q-MULTI", "Q-NOGIVE", "P-AHEAD", "L-SIZE")  # found by code, not by the judge: never listed in a judge prompt
 
 
 class Check(_Strict):
@@ -88,6 +88,9 @@ class Dimension(_Strict):
     audit: Family
     items: tuple[str, ...] = ()
     turn_share: float = Field(default=0.5, ge=0, le=1)  # the share of the turn score when both are present
+    group: str | None = None
+    turn_checks: tuple[str, ...] = ()
+    positive_signals: tuple[str, ...] = ()
 
 
 class PassRule(_Strict):
@@ -110,6 +113,8 @@ class Scoring(_Strict):
     dimensions: dict[str, Dimension] = Field(min_length=1)
     passing: PassRule = Field(alias="pass")
     agent_bar: AgentBar
+    positive_floor: float = Field(default=0.25, ge=0, le=1)
+    deduplicate: tuple[tuple[str, str], ...] = ()
 
     @field_validator("severity")
     @classmethod
@@ -151,6 +156,11 @@ class Rubric(_Strict):
             unknown = [i for i in dimension.items if i not in self.items]
             if unknown:
                 raise ValueError(f"scoring.dimensions.{name}: no rubric item named {', '.join(unknown)}")
+            unknown_checks = [c for c in dimension.turn_checks if c not in self.audits[dimension.audit].checks]
+            if unknown_checks:
+                raise ValueError(
+                    f"scoring.dimensions.{name}: no check in {dimension.audit} named {', '.join(unknown_checks)}"
+                )
         for family, audit in self.audits.items():
             wrong = [name for name, check in audit.checks.items() if check.code != (name in CODE_CHECKS)]
             if wrong:
@@ -161,11 +171,28 @@ class Rubric(_Strict):
         """The turn audits a persona's conversations get: all of them with a `clinical` block, else none."""
         return [family for family in FAMILIES if family in self.audits] if persona.clinical is not None else []
 
-    def dimension_keys(self) -> list[str]:
-        """The derived scores' columns, in order: each dimension, then the composite and the pass."""
+    def group_keys(self) -> list[str]:
+        """Derived subtotal group columns, skipping any group name that already equals a dimension name."""
         if self.scoring is None:
             return []
-        return [*(dimension_key(name) for name in self.scoring.dimensions), "composite", "passed", "critical", "findings"]
+        seen: list[str] = []
+        for dim in self.scoring.dimensions.values():
+            if dim.group and dim.group not in self.scoring.dimensions and dim.group not in seen:
+                seen.append(dim.group)
+        return [dimension_key(g) for g in seen]
+
+    def dimension_keys(self) -> list[str]:
+        """The derived scores' columns, in order: each dimension, subtotal groups, then composite and pass."""
+        if self.scoring is None:
+            return []
+        return [
+            *(dimension_key(name) for name in self.scoring.dimensions),
+            *self.group_keys(),
+            "composite",
+            "passed",
+            "critical",
+            "findings",
+        ]
 
     def coverage_items(self) -> list[str]:
         """The items whose judgements record coverage, in rubric order."""
